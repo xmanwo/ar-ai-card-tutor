@@ -67,13 +67,14 @@ separately. A Wild discard also needs its active colour selected.
   determines crop size; head/hand tracking follows its movement. Left, Right and Off
   remain optional overrides. Missing tracking, empty crops and tracking jumps recover
   through full-frame recognition.
-- During a cropped hand scan, a green outline marks the recognition region over the
-  tracked hand and smaller boxes mark recognised UNO indices.
-- The five-second hand scan timer and freeze control still apply. After the starting
-  position is confirmed, a stable scan can add drawn cards. When one ordinary card
-  is absent in two consecutive complete scans and the rules allow the play, the table
-  panel shows it in the discard slot and removes it from the hand. For a Wild, use
-  Scan Discard, choose its active colour and Confirm.
+- The default Scan Hand / Confirm path uses the five-second timer and freeze control.
+- Select **Start Live** on the table panel to scan continuously. A green outline marks the
+  cropped recognition region on the physical hand. Smaller boxes follow recognised UNO
+  indices and refresh on each recognition reply. The hand fan updates after each completed
+  scan. The first valid Live scan can establish the hand, and later additions count as draws.
+  A confirmed discard enables automatic recording of legal ordinary cards after two
+  consecutive missing rounds. **Stop Live** returns to the manual controls. **Scan Discard**
+  also exits Live so you can select the active colour and confirm a Wild.
 - Explain / Give a hint request a DeepSeek explanation through the PC service. The
   local rules engine remains authoritative. API keys are prompted locally, never
   stored in Unity assets, and no model request is made until an AI button is used.

@@ -4,6 +4,7 @@ using UnityEngine.XR;
 using UnityEngine.XR.Hands;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
+using Unity.XR.CoreUtils;
 
 /// <summary>Tracked palms guide selection; observed card corners determine the crop size.</summary>
 [DisallowMultipleComponent]
@@ -14,6 +15,7 @@ public class HandRoiProvider : MonoBehaviour
     public int LastHand { get; private set; } = -1;
     public bool LastCropped { get; private set; }
     public string LastDiagnostics { get; private set; } = "";
+    internal bool Live { get; private set; }
 
     readonly QuestRgbCalibration calibration = new QuestRgbCalibration();
     readonly HoldingHandSelector selector = new HoldingHandSelector();
@@ -37,6 +39,16 @@ public class HandRoiProvider : MonoBehaviour
     int frameWidth, frameHeight;
     Pose cropHead;
     XRCameraIntrinsics cropIntrinsics;
+    float capturedAt;
+    bool acquireFullImage;
+    struct TrackingSample
+    {
+        public float Time;
+        public Pose Head;
+        public Pose? Left, Right;
+    }
+    readonly TrackingSample[] poseHistory = new TrackingSample[32];
+    int poseHistoryCount, poseHistoryNext;
 
     public string ModeLabel => mode == HoldingHandMode.Auto ? "Hand: Auto" :
         mode == HoldingHandMode.Off ? "Crop: Off" : "Hand: " + mode;
@@ -45,6 +57,48 @@ public class HandRoiProvider : MonoBehaviour
     {
         mode = (HoldingHandMode)(((int)mode + 1) % 4);
         ResetRound();
+    }
+
+    internal void SetLive(bool active)
+    {
+        Live = active;
+        poseHistoryCount = poseHistoryNext = 0;
+        ReacquireLiveFocus();
+    }
+
+    internal void ReacquireLiveFocus()
+    {
+        ResetRound();
+        acquireFullImage = Live;
+    }
+
+    void Update()
+    {
+        if (!Live || !TryGetTrackedHead(out var head)) return;
+        poseHistory[poseHistoryNext] = new TrackingSample
+        {
+            Time = Time.unscaledTime, Head = head,
+            Left = TryGetPalmPose(0, out var left) ? left : null,
+            Right = TryGetPalmPose(1, out var right) ? right : null
+        };
+        poseHistoryNext = (poseHistoryNext + 1) % poseHistory.Length;
+        poseHistoryCount = Mathf.Min(poseHistoryCount + 1, poseHistory.Length);
+    }
+
+    bool TryGetCaptureSample(float time, out TrackingSample sample)
+    {
+        sample = default;
+        float closest = .05f;
+        bool found = false;
+        for (int i = 0; i < poseHistoryCount; i++)
+        {
+            float distance = Mathf.Abs(poseHistory[i].Time - time);
+            if (distance > closest) continue;
+            closest = distance;
+            sample = poseHistory[i];
+            found = true;
+        }
+        return found;
     }
 
     public void ResetRound()
@@ -90,14 +144,15 @@ public class HandRoiProvider : MonoBehaviour
         }
     }
 
-    public HandCropGeometry.Crop GetCrop(ARCameraManager camera, int width, int height, ScanTarget target)
+    public HandCropGeometry.Crop GetCrop(ARCameraManager camera, int width, int height, ScanTarget target,
+        float frameTime = 0f)
     {
         var full = new HandCropGeometry.Crop(0, 0, width, height);
         LastCropped = false;
         LastHand = -1;
         available[0] = available[1] = false;
         LastDiagnostics = "";
-        if (mode != lastMode) ResetRound();
+        if (mode != lastMode) ReacquireLiveFocus();
         if (frameWidth != width || frameHeight != height)
         {
             focus[0].Valid = focus[1].Valid = false;
@@ -112,7 +167,8 @@ public class HandRoiProvider : MonoBehaviour
         if (headDevice.TryGetFeatureValue(CommonUsages.deviceAngularVelocity, out Vector3 velocity) &&
             velocity.sqrMagnitude > 2.25f)
         { LastNote = "Full frame · Head moving"; return full; }
-        if (camera == null || !camera.TryGetIntrinsics(out var intrinsics) || !calibration.EnsureLoaded())
+        if (camera == null || !camera.TryGetIntrinsics(out var intrinsics) || !calibration.EnsureLoaded() ||
+            (Live && !calibration.LeftOpticalFromHead.HasValue))
         { LastNote = "Full frame · Camera calibration unavailable"; return full; }
         if (intrinsics.resolution.x <= 0 || intrinsics.resolution.y <= 0 ||
             Mathf.Abs((float)intrinsics.resolution.x / intrinsics.resolution.y - (float)width / height) > .03f)
@@ -130,8 +186,13 @@ public class HandRoiProvider : MonoBehaviour
         }
         if (!TryGetTrackedHead(out Pose trackedHead))
         { LastNote = "Full frame · Head tracking pose unavailable"; return full; }
-        available[0] = BuildAnchor(hands.leftHand, 0, trackedHead, intrinsics, width, height, out anchors[0]);
-        available[1] = BuildAnchor(hands.rightHand, 1, trackedHead, intrinsics, width, height, out anchors[1]);
+        TrackingSample sample = default;
+        bool hasCapturePose = Live && TryGetCaptureSample(frameTime, out sample);
+        if (hasCapturePose) trackedHead = sample.Head;
+        available[0] = (!hasCapturePose || sample.Left.HasValue) &&
+            BuildAnchor(hands.leftHand, 0, trackedHead, intrinsics, width, height, out anchors[0], sample.Left);
+        available[1] = (!hasCapturePose || sample.Right.HasValue) &&
+            BuildAnchor(hands.rightHand, 1, trackedHead, intrinsics, width, height, out anchors[1], sample.Right);
         LastDiagnostics = $"leftTracked={hands.leftHand.isTracked} leftROI={available[0]}({candidateReason[0]}) " +
             $"rightTracked={hands.rightHand.isTracked} rightROI={available[1]}({candidateReason[1]}) " +
             $"intrinsics={intrinsics.resolution.x}x{intrinsics.resolution.y} image={width}x{height} " +
@@ -143,6 +204,12 @@ public class HandRoiProvider : MonoBehaviour
         }
         int hand = mode == HoldingHandMode.Auto ? selector.Choose(available[0], available[1]) :
             mode == HoldingHandMode.Left ? 0 : 1;
+        if (acquireFullImage)
+        {
+            acquireFullImage = false;
+            LastNote = "Full frame · Live discovery";
+            return full;
+        }
         if (recoveryFrames > 0)
         { recoveryFrames--; LastNote = "Full frame · Searching for cards"; return full; }
         if (hand < 0)
@@ -169,6 +236,7 @@ public class HandRoiProvider : MonoBehaviour
         LastCropped = true;
         cropHead = trackedHead;
         cropIntrinsics = intrinsics;
+        capturedAt = Live ? frameTime : Time.unscaledTime;
         int percent = Mathf.RoundToInt(100f*candidates[hand].Width*candidates[hand].Height/width/height);
         LastNote = (hand == 0 ? "Left" : "Right") + (refined ? " hand · Cards focused" : " hand · Locating cards") +
             $"\nRegion: {percent}% of photo";
@@ -212,13 +280,14 @@ public class HandRoiProvider : MonoBehaviour
 
     bool BuildAnchor(XRHand hand, int index, Pose trackedHead,
         UnityEngine.XR.ARSubsystems.XRCameraIntrinsics intrinsics, int width, int height,
-        out Anchor anchor)
+        out Anchor anchor, Pose? capturedPalm = null)
     {
         anchor = default;
         candidateReason[index] = "ok";
-        if (!hand.isTracked)
+        if (!capturedPalm.HasValue && !hand.isTracked)
         { candidateReason[index] = "not tracked"; return false; }
-        if (!hand.GetJoint(XRHandJointID.Palm).TryGetPose(out var palm))
+        Pose palm = capturedPalm.GetValueOrDefault();
+        if (!capturedPalm.HasValue && !hand.GetJoint(XRHandJointID.Palm).TryGetPose(out palm))
         { candidateReason[index] = "palm pose missing"; return false; }
         if (!ToHead(palm.position, trackedHead, out Vector3 palmInHead))
         { candidateReason[index] = "invalid tracked pose"; return false; }
@@ -227,7 +296,7 @@ public class HandRoiProvider : MonoBehaviour
         if (!Project(palmInHead, intrinsics, width, height, out Vector2 pixel))
         { candidateReason[index] = "palm outside RGB projection"; return false; }
         float span = 0;
-        if (hand.GetJoint(XRHandJointID.IndexMetacarpal).TryGetPose(out var indexPose) &&
+        if (!capturedPalm.HasValue && hand.GetJoint(XRHandJointID.IndexMetacarpal).TryGetPose(out var indexPose) &&
             hand.GetJoint(XRHandJointID.LittleMetacarpal).TryGetPose(out var littlePose) &&
             ToHead(indexPose.position, trackedHead, out var a) && ToHead(littlePose.position, trackedHead, out var b) &&
             Project(a, intrinsics, width, height, out var pa) && Project(b, intrinsics, width, height, out var pb))
@@ -243,6 +312,18 @@ public class HandRoiProvider : MonoBehaviour
     bool Project(Vector3 inHead, UnityEngine.XR.ARSubsystems.XRCameraIntrinsics intrinsics,
         int width, int height, out Vector2 pixel)
     {
+        if (Live)
+        {
+            pixel = default;
+            if (!calibration.LeftOpticalFromHead.HasValue) return false;
+            Pose lens = calibration.LeftOpticalFromHead.Value;
+            Vector3 p = Quaternion.Inverse(lens.rotation) * (inHead - lens.position);
+            if (!HandCropGeometry.Project(p.x, p.y, p.z, intrinsics.focalLength.x, intrinsics.focalLength.y,
+                intrinsics.principalPoint.x, intrinsics.principalPoint.y, intrinsics.resolution.x,
+                intrinsics.resolution.y, width, height, out double x, out double y)) return false;
+            pixel = new Vector2((float)x, (float)y);
+            return true;
+        }
         double sumX = 0, sumY = 0; int count = 0;
         foreach (Pose lens in calibration.OpticalFromHead)
         {
@@ -268,15 +349,18 @@ public class HandRoiProvider : MonoBehaviour
     internal bool TryGetOverlayFrame(ARCameraManager camera, HandCropGeometry.Crop crop, out HandScanOverlay.Frame frame)
     {
         frame = default;
-        if (!LastCropped || LastHand < 0 || camera == null ||
-            !camera.TryGetComponent<Camera>(out var viewCamera))
+        if (!LastCropped || LastHand < 0 || camera == null || !calibration.LeftOpticalFromHead.HasValue)
             return false;
 
+        var rig = camera.GetComponentInParent<XROrigin>();
+        var trackingOrigin = rig != null && rig.CameraFloorOffsetObject != null
+            ? rig.CameraFloorOffsetObject.transform : camera.transform.parent;
+        if (trackingOrigin == null) return false;
         var scale = new Vector2((float)frameWidth / cropIntrinsics.resolution.x,
             (float)frameHeight / cropIntrinsics.resolution.y);
-        frame = new HandScanOverlay.Frame(viewCamera, cropHead, anchors[LastHand].Palm, LastHand,
+        frame = new HandScanOverlay.Frame(trackingOrigin, cropHead, anchors[LastHand].Palm, LastHand,
             Vector2.Scale(cropIntrinsics.focalLength, scale), Vector2.Scale(cropIntrinsics.principalPoint, scale),
-            crop, calibration.OpticalFromHead, Time.unscaledTime);
+            crop, calibration.LeftOpticalFromHead.Value, capturedAt);
         return true;
     }
 

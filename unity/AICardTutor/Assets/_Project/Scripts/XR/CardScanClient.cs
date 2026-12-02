@@ -88,14 +88,21 @@ public class CardScanClient : MonoBehaviour
 
     public ScanState State { get; private set; } = ScanState.Seeking;
     public ScanTarget ActiveTarget { get; private set; } = ScanTarget.Discard;
-    public bool CanRescanCurrent => view is not ScanPanel panel || panel.CanRescanCurrent;
+    public bool CanRescanCurrent => !LiveTracking && (view is not ScanPanel panel || panel.CanRescanCurrent);
     internal bool StartupDiscardPending => view is ScanPanel panel &&
-        ShouldAutoStartDiscard(panel.automaticHandScan, State, ActiveTarget, roundVersion);
+        !LiveTracking && ShouldAutoStartDiscard(panel.automaticHandScan, State, ActiveTarget,
+            resumeStartupDiscard ? 0 : roundVersion);
     public bool AutomaticHandRound { get; private set; }
     public bool RetainingHandDraft => AutomaticHandRound && handStateBeforeRound == ScanState.Reviewing;
     public bool CanFocusHand => capture != null && capture.handRoi != null &&
         capture.handRoi.CanFocusHand(capture.cameraManager);
     public List<CardEntry> Cards { get; } = new List<CardEntry>();
+    public bool LiveTracking { get; private set; }
+    public IReadOnlyList<CardEntry> LiveCards { get; private set; }
+    public string LiveStatus { get; private set; }
+    public bool CanToggleLive => LiveTracking ||
+        (view is ScanPanel panel && panel.session != null && capture != null && source != null &&
+         State != ScanState.Scanning && !IsBusy);
 
     /// <summary>Why the last request failed. Only meaningful in <see cref="ScanState.Error"/>.</summary>
     public string LastError { get; private set; }
@@ -131,6 +138,12 @@ public class CardScanClient : MonoBehaviour
     int emptyHandReplies;
     bool emptyFullFrameSeen;
     HandScanOverlay handOverlay;
+    ScanState stateBeforeLive;
+    ScanTarget targetBeforeLive;
+    bool scanEnabledBeforeLive, resumeStartupDiscard, liveChangedSession;
+    int liveReplies, liveFailures;
+    float lastLiveReply, nextLiveRetry;
+    readonly Dictionary<string, int> liveFocusReference = new Dictionary<string, int>();
     ScanState handStateBeforeRound;
 
     /// <summary>One physical card, followed across the frames of a round.</summary>
@@ -201,6 +214,16 @@ public class CardScanClient : MonoBehaviour
     {
         if (!scanEnabled || capture == null || source == null)
             return;
+
+        if (LiveTracking)
+        {
+            if (!IsBusy && Time.unscaledTime >= nextLiveRetry)
+            {
+                if (State != ScanState.Scanning) BeginRound();
+                TickScanning();
+            }
+            return;
+        }
 
         switch (State)
         {
@@ -314,7 +337,7 @@ public class CardScanClient : MonoBehaviour
         };
         LastCapturedFrameId = frame.frameId;
         HandScanOverlay.Frame overlayFrame = default;
-        bool hasOverlayFrame = frame.cropped && capture.handRoi != null &&
+        bool hasOverlayFrame = LiveTracking && frame.cropped && capture.handRoi != null &&
             capture.handRoi.TryGetOverlayFrame(capture.cameraManager, frame.crop, out overlayFrame);
         if (hasOverlayFrame)
         {
@@ -350,11 +373,14 @@ public class CardScanClient : MonoBehaviour
             yield break;
         }
 
-        if (!succeeded)
+        if (!succeeded || result.frameId != frame.frameId)
         {
-            if (view is ScanPanel panel) panel.BreakHandScanStreak();
-            if (handOverlay != null) handOverlay.Hide();
-            LastError = failure ?? "Unknown error";
+            LastError = failure ?? (succeeded ? "Recognition frame ID mismatch." : "Unknown error");
+            if (LiveTracking)
+            {
+                InterruptLive();
+                yield break;
+            }
             if (RestoreHandDraft()) yield break;
             SetState(ScanState.Error);
             Render();
@@ -365,8 +391,11 @@ public class CardScanClient : MonoBehaviour
         LastNote = result.note;
 
         int detected = result.cards != null ? result.cards.Count : 0;
-        if (target == ScanTarget.Hand)
+        if (LiveTracking)
         {
+            liveReplies++;
+            lastLiveReply = Time.unscaledTime;
+            liveFailures = 0;
             if (detected == 0)
             {
                 emptyHandReplies++;
@@ -482,7 +511,7 @@ public class CardScanClient : MonoBehaviour
             return true;
         }
 
-        bool stableEmptyHand = AutomaticHandRound && view is ScanPanel panel && panel.HasLiveHandBaseline &&
+        bool stableEmptyHand = LiveTracking &&
             tracks.Count == 0 && emptyHandReplies >= stableWindow && emptyFullFrameSeen;
         if (lastDetected < 1 && !stableEmptyHand)
             return false;
@@ -536,22 +565,13 @@ public class CardScanClient : MonoBehaviour
             watcher.Reset();
 
         var frozen = BuildResultCards();
-        string liveMessage = null;
-        if (AutomaticHandRound && view is ScanPanel panel)
+        if (LiveTracking)
         {
-            if (unstable)
-                panel.BreakHandScanStreak();
-            else if (panel.TryApplyLiveHandRound(frozen, out liveMessage) ||
-                     (frozen.Count == 0 && panel.HasLiveHandBaseline))
-            {
-                Cards.Clear();
-                Cards.AddRange(frozen);
-                lastFrame = capture != null ? capture.LastTexture : null;
-                Notice = liveMessage ?? new TextRef("scan.emptyHandRecheck").Resolve();
-                SetState(ScanState.Confirmed);
-                Render();
-                return;
-            }
+            if (liveReplies == 0 || Time.unscaledTime - lastLiveReply > 3f)
+                InterruptLive();
+            else
+                CompleteLiveRound(frozen, !unstable);
+            return;
         }
 
         if (frozen.Count == 0)
@@ -566,7 +586,7 @@ public class CardScanClient : MonoBehaviour
         Cards.Clear();
         Cards.AddRange(frozen);
         lastFrame = capture != null ? capture.LastTexture : null;
-        Notice = unstable ? "Stopped early - the picture never settled." : liveMessage;
+        Notice = unstable ? "Stopped early - the picture never settled." : null;
 
         SetState(ScanState.Reviewing);
         Render();
@@ -615,6 +635,117 @@ public class CardScanClient : MonoBehaviour
         return (card.bbox[0] + card.bbox[2]) * 0.5f;
     }
 
+    public bool ToggleLive()
+    {
+        if (LiveTracking)
+        {
+            StopLive();
+            return true;
+        }
+        if (!CanToggleLive || view is not ScanPanel panel) return false;
+
+        stateBeforeLive = State;
+        targetBeforeLive = ActiveTarget;
+        scanEnabledBeforeLive = scanEnabled;
+        resumeStartupDiscard = StartupDiscardPending;
+        LiveTracking = scanEnabled = true;
+        ActiveTarget = ScanTarget.Hand;
+        LiveCards = null;
+        LiveStatus = new TextRef("scan.liveSearching").Resolve();
+        liveFailures = 0;
+        nextLiveRetry = 0f;
+        liveChangedSession = false;
+        liveFocusReference.Clear();
+        panel.BreakHandScanStreak();
+        if (capture.handRoi != null) capture.handRoi.SetLive(true);
+        BeginRound();
+        Render();
+        return true;
+    }
+
+    public void StopLive()
+    {
+        if (!LiveTracking) return;
+        roundVersion++;
+        LiveTracking = false;
+        scanEnabled = scanEnabledBeforeLive;
+        ActiveTarget = targetBeforeLive;
+        if (capture != null && capture.handRoi != null) capture.handRoi.SetLive(false);
+        if (handOverlay != null) handOverlay.Hide();
+        if (view is ScanPanel panel) panel.BreakHandScanStreak();
+        // A saved Live update can make an earlier hand review stale.
+        bool staleReview = liveChangedSession && targetBeforeLive == ScanTarget.Hand;
+        if (staleReview) Cards.Clear();
+        lastFrame = null;
+        LiveCards = null;
+        LiveStatus = null;
+        LastError = Notice = null;
+        SetState(staleReview ? ScanState.Confirmed : stateBeforeLive);
+        Render();
+    }
+
+    void OnApplicationPause(bool paused)
+    {
+        if (paused) StopLive();
+    }
+
+    void CompleteLiveRound(List<CardEntry> result, bool stable)
+    {
+        var panel = (ScanPanel)view;
+        int previousCount = LiveCards?.Count ?? panel.session.Hand.Count;
+        LiveCards = result.AsReadOnly();
+        if (!stable) panel.BreakHandScanStreak();
+        string update = null;
+        if (stable && panel.TryApplyLiveHandRound(result, previousCount, out update))
+            liveChangedSession = true;
+        LiveStatus = update ?? new TextRef(panel.session.WaitingForWildDiscard ? "scan.confirmWildDiscard" :
+            "scan.liveRecognising").Resolve();
+        UpdateLiveFocus(result, stable);
+        SetState(ScanState.Confirmed);
+        Render();
+    }
+
+    void UpdateLiveFocus(List<CardEntry> result, bool stable)
+    {
+        var observed = new Dictionary<string, int>();
+        int certain = 0;
+        foreach (var card in result)
+        {
+            string key = card.DisplayName;
+            observed.TryGetValue(key, out int seen);
+            observed[key] = seen + 1;
+            if (!card.uncertain) certain++;
+        }
+        int lost = 0;
+        foreach (var previous in liveFocusReference)
+        {
+            observed.TryGetValue(previous.Key, out int seen);
+            lost += Mathf.Max(0, previous.Value - seen);
+        }
+        if (lost >= 2)
+        {
+            liveFocusReference.Clear();
+            if (capture.handRoi != null) capture.handRoi.ReacquireLiveFocus();
+        }
+        else if (stable && result.Count > 0 && certain * 5 >= result.Count * 4)
+        {
+            foreach (var pair in observed)
+                liveFocusReference[pair.Key] = pair.Value;
+        }
+    }
+
+    void InterruptLive()
+    {
+        ((ScanPanel)view).BreakHandScanStreak();
+        if (handOverlay != null) handOverlay.Hide();
+        float delay = Mathf.Min(5f, Mathf.Pow(2f, liveFailures));
+        liveFailures = Mathf.Min(3, liveFailures + 1);
+        nextLiveRetry = Time.unscaledTime + delay;
+        LiveStatus = new TextRef("scan.liveRetry").Resolve();
+        SetState(ScanState.Error);
+        Render();
+    }
+
     // ------------------------------------------------------------------ public API
 
     /// <summary>
@@ -635,7 +766,7 @@ public class CardScanClient : MonoBehaviour
 
     public bool TryRescan(ScanTarget target, bool automaticHand = false)
     {
-        if (State == ScanState.Scanning || IsBusy)
+        if (LiveTracking || State == ScanState.Scanning || IsBusy)
             return false;
 
         if (!automaticHand && Time.unscaledTime - lastRescanAt < rescanCooldownSeconds)
@@ -661,7 +792,6 @@ public class CardScanClient : MonoBehaviour
     {
         if (!AutomaticHandRound || State != ScanState.Scanning) return;
         roundVersion++;
-        if (view is ScanPanel panel) panel.BreakHandScanStreak();
         AutomaticHandRound = false;
         SetState(handStateBeforeRound);
         Render();
@@ -685,7 +815,7 @@ public class CardScanClient : MonoBehaviour
     /// <summary>Freezes the current list for good.</summary>
     public void Confirm()
     {
-        if (State != ScanState.Reviewing || Cards.Count == 0)
+        if (LiveTracking || State != ScanState.Reviewing || Cards.Count == 0)
             return;
 
         SetState(ScanState.Confirmed);
@@ -697,15 +827,21 @@ public class CardScanClient : MonoBehaviour
     void BeginRound()
     {
         roundVersion++;
-        if (capture != null && capture.handRoi != null) capture.handRoi.ResetRound();
+        if (!LiveTracking)
+        {
+            resumeStartupDiscard = false;
+            if (capture != null && capture.handRoi != null) capture.handRoi.ResetRound();
+        }
         // Confirmed session data is stored independently; this list is only the new draft.
-        if (!AutomaticHandRound) { Cards.Clear(); lastFrame = null; }
+        if (!LiveTracking && !AutomaticHandRound) { Cards.Clear(); lastFrame = null; }
         LastCapturedFrameId = 0;
         tracks.Clear();
         activeCountHistory.Clear();
         requestCount = 0;
         emptyHandReplies = 0;
         emptyFullFrameSeen = false;
+        liveReplies = 0;
+        lastLiveReply = 0f;
         lastNewTrackRequest = -999;
         lastRequestAt = -999f;
         scanStartedAt = Time.unscaledTime;
@@ -717,7 +853,7 @@ public class CardScanClient : MonoBehaviour
             watcher.Reset();
 
         SetState(ScanState.Scanning);
-        Render();
+        if (!LiveTracking) Render();
     }
 
     void SetState(ScanState next)
@@ -730,7 +866,6 @@ public class CardScanClient : MonoBehaviour
         if (next != ScanState.Scanning)
         {
             AutomaticHandRound = false;
-            if (handOverlay != null) handOverlay.Hide();
         }
     }
 
@@ -743,7 +878,9 @@ public class CardScanClient : MonoBehaviour
             ? LastError ?? string.Empty
             : Notice ?? string.Empty;
 
-        view.Render(State, lastFrame, Cards, message);
+        view.Render(State, LiveTracking ? null : lastFrame,
+            LiveTracking ? LiveCards ?? System.Array.Empty<CardEntry>() : Cards,
+            LiveTracking ? LiveStatus : message);
     }
 
     // ------------------------------------------------------------------ logging

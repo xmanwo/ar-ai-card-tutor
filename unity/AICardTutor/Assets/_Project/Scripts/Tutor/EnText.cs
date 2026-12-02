@@ -86,8 +86,14 @@ public static class EnText
         { "scan.drewMany", "Drew {n} cards" },
         { "scan.played", "Played {card}" },
         { "scan.playedLabel", "Played" },
-        { "scan.emptyHandRecheck", "Checking the empty hand again" },
         { "scan.confirmWildDiscard", "Scan discard and confirm the Wild colour" },
+        { "scan.startLive", "Start Live" },
+        { "scan.stopLive", "Stop Live" },
+        { "scan.liveLabel", "Live" },
+        { "scan.liveSearching", "Live: finding your hand..." },
+        { "scan.liveRecognising", "Live: scanning your hand..." },
+        { "scan.liveEmpty", "No cards in the latest Live scan" },
+        { "scan.liveRetry", "Live: retrying recognition..." },
         { "tutor.cannotPlay", "No playable cards - draw one" },
         { "tutor.notReady", "Confirm a hand and the discard card first" }
     };

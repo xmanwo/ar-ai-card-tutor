@@ -22,6 +22,8 @@ public class CardHandView : MonoBehaviour
     RawImage focusedPhoto;
     TMP_Text originalLabel, focusedLabel, focusedPlaceholder;
     Button previous, next;
+    Button liveButton;
+    TMP_Text liveButtonLabel;
     TMP_FontAsset font;
     TutorService boundTutor;
     ScanState lastState;
@@ -91,6 +93,11 @@ public class CardHandView : MonoBehaviour
         unoLabel.text = new TextRef("tutor.callUno").Resolve();
         unoPill = pill.gameObject;
         unoPill.SetActive(false);
+        liveButton = SmallButton("LiveToggle", new Vector2(118f, 30f), new Vector2(27f, 344f));
+        liveButtonLabel = Text(liveButton.transform, "Label", new Vector2(114f, 28f), Vector2.zero, 15f);
+        liveButtonLabel.alignment = TextAlignmentOptions.Center;
+        liveButton.onClick.AddListener(() => { if (owner.client != null) owner.client.ToggleLive(); });
+        RefreshLiveControl();
         BuildPhotoPanel();
         BuildDebugRow();
         if (owner.wildColorControls != null)
@@ -112,14 +119,23 @@ public class CardHandView : MonoBehaviour
 
     void AdviceChanged(TutorAdvice advice) { if (IsAvailable) Draw(); }
 
-    List<Face> HandFaces(bool reviewing)
+    internal void RefreshLiveControl()
+    {
+        if (liveButton == null) return;
+        bool running = owner.client != null && owner.client.LiveTracking;
+        liveButton.interactable = owner.client != null && owner.client.CanToggleLive;
+        string label = new TextRef(running ? "scan.stopLive" : "scan.startLive").Resolve();
+        if (liveButtonLabel.text != label) liveButtonLabel.text = label;
+    }
+
+    List<Face> HandFaces(IReadOnlyList<CardEntry> draft)
     {
         var result = new List<Face>();
-        if (reviewing && lastDraft != null)
+        if (draft != null)
         {
-            for (int i = 0; i < lastDraft.Count; i++)
+            for (int i = 0; i < draft.Count; i++)
             {
-                var card = lastDraft[i];
+                var card = draft[i];
                 if (card != null) result.Add(new Face {
                     Id = "draft-" + i, Color = card.color, Value = card.value, Uncertain = card.uncertain
                 });
@@ -145,7 +161,9 @@ public class CardHandView : MonoBehaviour
     {
         if (root == null) return;
         RefreshPhotoPanel();
-        bool reviewingHand = lastTarget == ScanTarget.Hand && (lastState == ScanState.Reviewing ||
+        RefreshLiveControl();
+        bool live = owner.client != null && owner.client.LiveTracking;
+        bool reviewingHand = !live && lastTarget == ScanTarget.Hand && (lastState == ScanState.Reviewing ||
             (owner.client != null && owner.client.RetainingHandDraft));
         bool pickingWildColour = owner.wildColorControls != null && owner.wildColorControls.activeSelf;
         // Stacked table rail: discard on top, the hand below, wheel on the free right while picking.
@@ -158,11 +176,11 @@ public class CardHandView : MonoBehaviour
         handTitle.rectTransform.anchoredPosition = new Vector2(handLeft + titleWidth * 0.5f, 92f);
         ((RectTransform)previous.transform).anchoredPosition = new Vector2(185f, -142f);
         ((RectTransform)next.transform).anchoredPosition = new Vector2(232f, -142f);
-        var cards = HandFaces(reviewingHand);
+        var cards = HandFaces(live ? owner.client.LiveCards : reviewingHand ? lastDraft : null);
         var advice = owner.tutor != null ? owner.tutor.Current : null;
         unoPill.SetActive(lastState != ScanState.Scanning && lastState != ScanState.Reviewing &&
             advice != null && advice.UnoAlert);
-        var stamp = new StringBuilder(reviewingHand ? "review:" : "saved:");
+        var stamp = new StringBuilder(live ? "live:" : reviewingHand ? "review:" : "saved:");
         foreach (var card in cards) stamp.Append(card.Id).Append('/').Append(card.Color).Append('/').Append(card.Value).Append(';');
         string current = stamp.ToString();
         if (current != signature) { page = 0; signature = current; }
@@ -170,7 +188,8 @@ public class CardHandView : MonoBehaviour
         page = Mathf.Clamp(page, 0, pages - 1);
         Clear(handRow);
         Clear(discardSlot);
-        string phase = reviewingHand ? Local("Review", "待确认") : owner.session != null && owner.session.HasHand
+        string phase = live ? new TextRef("scan.liveLabel").Resolve() :
+            reviewingHand ? Local("Review", "待确认") : owner.session != null && owner.session.HasHand
             ? Local("Saved", "已保存") : Local("Not saved", "未保存");
         if (tableLabel != null) tableLabel.text = Local("TABLE", "牌桌");
         if (discardLabel != null) discardLabel.text = Local("DISCARD PILE", "弃牌堆");
@@ -181,8 +200,9 @@ public class CardHandView : MonoBehaviour
         previous.interactable = page > 0;
         next.interactable = page < pages - 1;
         emptyHand.gameObject.SetActive(cards.Count == 0 && !pickingWildColour);
-        emptyHand.text = Local("Show your cards, then press Scan hand.",
-            "把牌展示给摄像头，然后按扫描手牌。");
+        emptyHand.text = live ? new TextRef(owner.client.LiveCards == null
+            ? "scan.liveSearching" : "scan.liveEmpty").Resolve() :
+            Local("Show your cards, then press Scan hand.", "把牌展示给摄像头，然后按扫描手牌。");
         int start = page * HandCardLayout.PageSize;
         int visible = Mathf.Min(HandCardLayout.PageSize, cards.Count - start);
         for (int i = 0; i < visible; i++)
@@ -206,7 +226,7 @@ public class CardHandView : MonoBehaviour
             }
         }
 
-        bool reviewingTop = lastTarget == ScanTarget.Discard && lastState == ScanState.Reviewing;
+        bool reviewingTop = !live && lastTarget == ScanTarget.Discard && lastState == ScanState.Reviewing;
         Face top = null;
         if (reviewingTop && lastDraft != null && lastDraft.Count == 1)
         {

@@ -100,6 +100,16 @@ public class FrameCapture : MonoBehaviour
 
         using (image)
         {
+            float capturedAt = Time.unscaledTime;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            if (!saveToDisk && handRoi != null && handRoi.Live)
+            {
+                using var clock = new AndroidJavaClass("android.os.SystemClock");
+                double frameAge = clock.CallStatic<long>("elapsedRealtimeNanos") / 1e9 - image.timestamp;
+                // Providers that use a different clock cannot safely be aligned to the pose ring.
+                if (frameAge >= 0 && frameAge <= .35) capturedAt -= (float)frameAge;
+            }
+#endif
             // Full native resolution: the model needs the detail, so the JPEG is not downscaled.
             if (LastTexture == null || LastTexture.width != image.width || LastTexture.height != image.height)
             {
@@ -119,7 +129,7 @@ public class FrameCapture : MonoBehaviour
             image.Convert(conversion, new NativeSlice<byte>(LastTexture.GetRawTextureData<byte>()));
             LastTexture.Apply(false, false);
             LastScanCrop = !saveToDisk && handRoi != null
-                ? handRoi.GetCrop(cameraManager, image.width, image.height, target)
+                ? handRoi.GetCrop(cameraManager, image.width, image.height, target, capturedAt)
                 : new HandCropGeometry.Crop(0, 0, image.width, image.height);
             LastScanCropped = !saveToDisk && handRoi != null && handRoi.LastCropped;
             LastCropNote = !saveToDisk && handRoi != null ? handRoi.LastNote : "Full frame · Photo";

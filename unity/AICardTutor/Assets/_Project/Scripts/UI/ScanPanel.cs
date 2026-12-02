@@ -58,24 +58,28 @@ public class ScanPanel : MonoBehaviour, IScanView
     int handClockResetFrame = -1;
     bool handLocked, discardPending, discardQueued, handFocused;
 
-    internal bool HandScanCanRun => automaticHandScan && !discardPending && session != null && session.Discard != null;
+    internal bool HandScanCanRun => automaticHandScan && (client == null || !client.LiveTracking) &&
+        !discardPending && session != null && session.Discard != null;
     internal bool CanHoldHandScan => HandScanCanRun && (handFocused || handLocked);
     internal bool CanRescanCurrent => !automaticHandScan || (!discardPending && ActiveTarget == ScanTarget.Hand);
-    internal bool HasLiveHandBaseline => session != null && session.ReadyForTutor;
 
     internal void BreakHandScanStreak()
     {
         if (session != null) session.BreakHandScanStreak();
     }
 
-    internal bool TryApplyLiveHandRound(IReadOnlyList<CardEntry> cards, out string message)
+    internal bool TryApplyLiveHandRound(IReadOnlyList<CardEntry> cards, int previousCount, out string message)
     {
         message = null;
-        if (!HasLiveHandBaseline || !session.TryApplyHandScan(cards, tutor != null ? tutor.ruleSet : null, out int drawn))
+        if (session == null || client == null || !client.LiveTracking) return false;
+        var previousPlay = session.LastPlayed;
+        if (!session.TryApplyLiveHandScan(cards, previousCount, tutor != null ? tutor.ruleSet : null, out int drawn))
             return false;
-        message = (drawn > 0
-            ? new TextRef(drawn == 1 ? "scan.drewOne" : "scan.drewMany", new TextVar("n", drawn.ToString()))
-            : new TextRef("scan.played", new TextVar("card", session.LastPlayed.DisplayName))).Resolve();
+        if (session.LastPlayed != previousPlay)
+            message = new TextRef("scan.played", new TextVar("card", session.LastPlayed.DisplayName)).Resolve();
+        else if (drawn > 0)
+            message = new TextRef(drawn == 1 ? "scan.drewOne" : "scan.drewMany",
+                new TextVar("n", drawn.ToString())).Resolve();
         if (tutor != null) tutor.Evaluate();
         return true;
     }
@@ -532,7 +536,7 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     void OnScan()
     {
-        if (client == null || (automaticHandScan && discardPending)) return;
+        if (client == null || client.LiveTracking || (automaticHandScan && discardPending)) return;
         handLocked = false;
         ResetHandClock(0f);
         if (!HandScanCanRun)
@@ -542,6 +546,7 @@ public class ScanPanel : MonoBehaviour, IScanView
     void OnScanDiscard()
     {
         if (client == null) return;
+        if (client.LiveTracking) client.StopLive();
         if (!automaticHandScan)
         {
             client.TryRescan(ScanTarget.Discard);
@@ -575,7 +580,7 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     void OnConfirm()
     {
-        if (client == null || client.State != ScanState.Reviewing || discardQueued)
+        if (client == null || client.LiveTracking || client.State != ScanState.Reviewing || discardQueued)
             return;
 
         if (session == null)
@@ -625,7 +630,7 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     bool NeedsWildColor(ScanState state, IReadOnlyList<CardEntry> cards)
     {
-        return state == ScanState.Reviewing && ActiveTarget == ScanTarget.Discard &&
+        return (client == null || !client.LiveTracking) && state == ScanState.Reviewing && ActiveTarget == ScanTarget.Discard &&
             cards != null && cards.Count == 1 && GameSessionState.IsWild(cards[0]);
     }
 
@@ -643,7 +648,8 @@ public class ScanPanel : MonoBehaviour, IScanView
         bool colourChosen = !needsColour || !string.IsNullOrEmpty(pendingWildColor);
 
         confirmButton.interactable =
-            !discardQueued && state == ScanState.Reviewing && cards != null && cards.Count > 0 && colourChosen;
+            (client == null || !client.LiveTracking) && !discardQueued &&
+            state == ScanState.Reviewing && cards != null && cards.Count > 0 && colourChosen;
     }
 
     void RefreshWildColorControls(ScanState state, IReadOnlyList<CardEntry> cards)
@@ -665,14 +671,15 @@ public class ScanPanel : MonoBehaviour, IScanView
     public void Render(ScanState state, Texture2D frame, IReadOnlyList<CardEntry> cards, string message)
     {
         // Clear a pending colour on every new round, including controller/HUD rescans.
-        if (state == ScanState.Scanning && lastRenderedState != ScanState.Scanning)
+        bool live = client != null && client.LiveTracking;
+        if (!live && state == ScanState.Scanning && lastRenderedState != ScanState.Scanning)
         {
             pendingWildColor = null;
             if (automaticHandScan && ActiveTarget == ScanTarget.Discard) discardPending = true;
         }
-        if (ActiveTarget == ScanTarget.Hand && lastRenderedState == ScanState.Scanning && state != ScanState.Scanning)
+        if (!live && ActiveTarget == ScanTarget.Hand && lastRenderedState == ScanState.Scanning && state != ScanState.Scanning)
             ResetHandClock(Mathf.Max(.1f, handScanInterval));
-        lastRenderedState = state;
+        if (!live) lastRenderedState = state;
         RefreshWildColorControls(state, cards);
 
         // Frozen results keep their photo. Update() supplies a live photo during a new scan;
@@ -706,6 +713,8 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     string StateLabel(ScanState state, IReadOnlyList<CardEntry> cards, string message)
     {
+        if (client != null && client.LiveTracking)
+            return message ?? new TextRef("scan.liveSearching").Resolve();
         if (state == ScanState.Seeking && ActiveTarget == ScanTarget.Discard)
             return new TextRef(client != null && client.StartupDiscardPending
                 ? "scan.showDiscard" : "scan.startDiscard").Resolve();
@@ -726,16 +735,17 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     void RefreshScanButtons(ScanState state)
     {
+        bool live = client != null && client.LiveTracking;
         bool scanning = state == ScanState.Scanning;
         if (scanButton != null)
-            scanButton.interactable = !scanning && !(automaticHandScan && discardPending);
+            scanButton.interactable = !live && !scanning && !(automaticHandScan && discardPending);
 
         if (scanDiscardButton != null)
             scanDiscardButton.interactable = !discardQueued &&
-                (!scanning || (client != null && client.AutomaticHandRound));
+                (live || !scanning || (client != null && client.AutomaticHandRound));
 
         if (rescanButton != null)
-            rescanButton.interactable = automaticHandScan ? CanHoldHandScan : !scanning;
+            rescanButton.interactable = !live && (automaticHandScan ? CanHoldHandScan : !scanning);
     }
 
     // Pointer events and the finger ray run in Update. Accept them before advancing the clock.
@@ -743,6 +753,12 @@ public class ScanPanel : MonoBehaviour, IScanView
     {
         if (client == null || handProgress == null) return;
         float interval = Mathf.Max(.1f, handScanInterval);
+        if (client.LiveTracking)
+        {
+            RefreshScanButtons(client.State);
+            handProgress.Display(automaticHandScan, handLocked, false, false, handRemaining, interval);
+            return;
+        }
         if (!automaticHandScan)
         {
             discardPending = discardQueued = handLocked = false;
@@ -777,7 +793,7 @@ public class ScanPanel : MonoBehaviour, IScanView
 
         if (client.State == ScanState.Scanning)
         {
-            if (statusText != null)
+            if (statusText != null && !client.LiveTracking)
                 statusText.text = $"Recognising {TargetName}... {client.ScanElapsedSeconds:F1}s";
             // Only the photo updates live; card faces still wait for the existing freeze rules.
             var capture = client.capture;
@@ -787,7 +803,11 @@ public class ScanPanel : MonoBehaviour, IScanView
                 frameImage.enabled = capture.LastTexture != null;
             }
         }
-        if (cardFaces != null && cardFaces.IsAvailable) cardFaces.RefreshPhotoPanel();
+        if (cardFaces != null && cardFaces.IsAvailable)
+        {
+            cardFaces.RefreshLiveControl();
+            cardFaces.RefreshPhotoPanel();
+        }
     }
 
     void RefreshSavedState()

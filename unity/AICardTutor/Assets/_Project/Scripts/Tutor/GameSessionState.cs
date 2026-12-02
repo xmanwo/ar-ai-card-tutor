@@ -39,7 +39,7 @@ public class GameSessionState : MonoBehaviour
     public ConfirmedCard LastPlayed { get; private set; }
     public bool WaitingForWildDiscard => wildAwaitingDiscard != null;
 
-    ConfirmedCard missingLastRound;
+    HashSet<ConfirmedCard> missingLastRound = new HashSet<ConfirmedCard>();
     ConfirmedCard wildAwaitingDiscard;
 
     public bool ReadyForTutor =>
@@ -60,14 +60,15 @@ public class GameSessionState : MonoBehaviour
 
     internal void BreakHandScanStreak()
     {
-        missingLastRound = null;
+        missingLastRound.Clear();
     }
 
-    /// <summary>Apply a complete hand observation to an already confirmed position.</summary>
-    public bool TryApplyHandScan(IReadOnlyList<CardEntry> cards, RuleSet rules, out int drawn)
+    /// <summary>Called only by Live, with the result of a complete Scan Hand round.</summary>
+    public bool TryApplyLiveHandScan(IReadOnlyList<CardEntry> cards, int previousObservedCount,
+        RuleSet rules, out int drawn)
     {
         drawn = 0;
-        if (!ReadyForTutor || cards == null)
+        if (cards == null)
         {
             BreakHandScanStreak();
             return false;
@@ -77,7 +78,7 @@ public class GameSessionState : MonoBehaviour
         var added = new List<CardEntry>();
         foreach (var card in cards)
         {
-            if (card == null || card.uncertain || !TryReadFace(card.color, card.value, out var face))
+            if (card == null || !TryReadFace(card.color, card.value, out var face))
             {
                 BreakHandScanStreak();
                 return false;
@@ -90,39 +91,55 @@ public class GameSessionState : MonoBehaviour
                 added.Add(card);
         }
 
-        if (wildAwaitingDiscard != null &&
-            (missing.Count != 1 || added.Count != 0 || !missing.Contains(wildAwaitingDiscard)))
-            wildAwaitingDiscard = null;
-
-        if (missing.Count == 0 && added.Count > 0)
+        if (!HasHand)
         {
-            var updated = new List<ConfirmedCard>(Hand);
-            foreach (var card in added)
-                updated.Add(new ConfirmedCard(card));
-            Hand = updated.AsReadOnly();
-            BreakHandScanStreak();
-            drawn = added.Count;
+            if (added.Count == 0) return false;
+            Hand = added.ConvertAll(card => new ConfirmedCard(card)).AsReadOnly();
+            HasHand = true;
             return true;
         }
 
-        // A replacement label or several missing cards can't identify a single physical play.
-        ConfirmedCard candidate = missing.Count == 1 && added.Count == 0 ? missing[0] : null;
-        bool seenMissingTwice = candidate != null && candidate == missingLastRound;
-        missingLastRound = candidate;
-        if (!seenMissingTwice ||
-            !new StandardUnoRules(rules).Check(candidate, Hand, Discard, ActiveColor).Legal)
-            return false;
+        if (wildAwaitingDiscard != null &&
+            !missing.Contains(wildAwaitingDiscard))
+            wildAwaitingDiscard = null;
 
-        if (CardFaces.IsWild(CardFaces.ParseValue(candidate.value)))
+        // Only a net increase in the observed fan may add newly recognised cards.
+        drawn = Math.Min(added.Count, Math.Max(0, cards.Count - previousObservedCount));
+        if (drawn > 0)
         {
-            wildAwaitingDiscard = candidate;
-            return false;
+            var updated = new List<ConfirmedCard>(Hand);
+            for (int i = 0; i < drawn; i++)
+                updated.Add(new ConfirmedCard(added[i]));
+            Hand = updated.AsReadOnly();
+        }
+        if (cards.Count >= Hand.Count)
+        {
+            BreakHandScanStreak();
+            return drawn > 0;
         }
 
-        RemovePlayedCard(candidate);
-        Discard = candidate;
-        ActiveColor = candidate.color;
-        return true;
+        var previousMissing = missingLastRound;
+        missingLastRound = new HashSet<ConfirmedCard>(missing);
+        if (Discard == null || !IsValidColor(ActiveColor))
+            return drawn > 0;
+
+        var engine = new StandardUnoRules(rules);
+        foreach (var candidate in missing)
+        {
+            if (!previousMissing.Contains(candidate) || !engine.Check(candidate, Hand, Discard, ActiveColor).Legal)
+                continue;
+            if (CardFaces.IsWild(CardFaces.ParseValue(candidate.value)))
+            {
+                wildAwaitingDiscard = candidate;
+                return drawn > 0;
+            }
+
+            RemovePlayedCard(candidate);
+            Discard = candidate;
+            ActiveColor = candidate.color;
+            return true;
+        }
+        return drawn > 0;
     }
 
     void RemovePlayedCard(ConfirmedCard card)
@@ -131,7 +148,7 @@ public class GameSessionState : MonoBehaviour
         updated.Remove(card);
         Hand = updated.AsReadOnly();
         LastPlayed = card;
-        BreakHandScanStreak();
+        missingLastRound.Remove(card);
         wildAwaitingDiscard = null;
     }
 

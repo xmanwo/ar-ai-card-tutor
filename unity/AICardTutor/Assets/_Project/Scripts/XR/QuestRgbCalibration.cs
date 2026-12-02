@@ -3,14 +3,14 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// Reads Camera2 metadata only; it never opens a second camera session. The AR Foundation
-/// provider does not expose its selected RGB camera id, so crop bounds cover both calibrated
-/// RGB lenses. Coordinate convention follows Meta's Camera2/PassthroughCameraUtils sample:
+/// Reads Camera2 metadata without opening a second camera session. The mono Quest CPU
+/// feed uses the left RGB sensor. Coordinate convention follows Meta's Camera2 sample:
 /// https://github.com/oculus-samples/Unity-PassthroughCameraApiSamples/tree/b4addcbbde63f249c91271af509cf3c9525bf75f
 /// </summary>
 public sealed class QuestRgbCalibration
 {
     public readonly List<Pose> OpticalFromHead = new List<Pose>();
+    public Pose? LeftOpticalFromHead { get; private set; }
     float retryAt;
 
     public bool EnsureLoaded()
@@ -28,7 +28,8 @@ public sealed class QuestRgbCalibration
             {
                 using var characteristics = manager.Call<AndroidJavaObject>("getCameraCharacteristics", id);
                 using var keys = characteristics.Call<AndroidJavaObject>("getKeys");
-                bool passthrough = false, hasPosition = false;
+                bool passthrough = false;
+                int eye = -1;
                 for (int i = 0; i < keys.Call<int>("size"); i++)
                 {
                     using var key = keys.Call<AndroidJavaObject>("get", i);
@@ -39,9 +40,9 @@ public sealed class QuestRgbCalibration
                     if (value == null) continue;
                     int number = ReadVendorNumber(value);
                     if (name.EndsWith("camera_source")) passthrough = number == 0;
-                    else hasPosition = number == 0 || number == 1;
+                    else eye = number;
                 }
-                if (!passthrough || !hasPosition) continue;
+                if (!passthrough || (eye != 0 && eye != 1)) continue;
                 using var translationKey = characteristics.GetStatic<AndroidJavaObject>("LENS_POSE_TRANSLATION");
                 using var rotationKey = characteristics.GetStatic<AndroidJavaObject>("LENS_POSE_ROTATION");
                 float[] t = characteristics.Call<float[]>("get", translationKey);
@@ -52,15 +53,17 @@ public sealed class QuestRgbCalibration
                 if (!HandCropGeometry.Finite(norm) || norm < .5f || norm > 1.5f) continue;
                 var position = new Vector3(t[0], t[1], -t[2]);
                 if (!HandCropGeometry.Finite(position.sqrMagnitude) || position.magnitude > .3f) continue;
-                OpticalFromHead.Add(new Pose(position,
-                    Quaternion.Inverse(rotation.normalized) * Quaternion.Euler(180, 0, 0)));
+                var lens = new Pose(position, Quaternion.Inverse(rotation.normalized) * Quaternion.Euler(180, 0, 0));
+                OpticalFromHead.Add(lens);
+                if (eye == 0) LeftOpticalFromHead = lens;
             }
             if (OpticalFromHead.Count > 0)
-                Debug.Log($"[HandROI] Loaded {OpticalFromHead.Count} RGB lens poses from Camera2 metadata.");
+                Debug.Log($"[HandROI] Loaded {OpticalFromHead.Count} RGB lens poses. Left RGB: {LeftOpticalFromHead.HasValue}.");
         }
         catch (Exception error)
         {
             OpticalFromHead.Clear();
+            LeftOpticalFromHead = null;
             Debug.LogWarning("[HandROI] RGB calibration unavailable; using full frame. " + error.Message);
         }
 #endif
