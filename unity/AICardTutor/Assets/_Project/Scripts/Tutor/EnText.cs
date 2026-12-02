@@ -82,6 +82,12 @@ public static class EnText
         { "scan.detectedMany", "{n} cards detected" },
         { "scan.confirmedOne", "Confirmed 1 card." },
         { "scan.confirmedMany", "Confirmed {n} cards." },
+        { "scan.drewOne", "Drew 1 card" },
+        { "scan.drewMany", "Drew {n} cards" },
+        { "scan.played", "Played {card}" },
+        { "scan.playedLabel", "Played" },
+        { "scan.emptyHandRecheck", "Checking the empty hand again" },
+        { "scan.confirmWildDiscard", "Scan discard and confirm the Wild colour" },
         { "tutor.cannotPlay", "No playable cards - draw one" },
         { "tutor.notReady", "Confirm a hand and the discard card first" }
     };

@@ -3,6 +3,7 @@ using UnityEngine;
 using UnityEngine.XR;
 using UnityEngine.XR.Hands;
 using UnityEngine.XR.ARFoundation;
+using UnityEngine.XR.ARSubsystems;
 
 /// <summary>Tracked palms guide selection; observed card corners determine the crop size.</summary>
 [DisallowMultipleComponent]
@@ -19,7 +20,7 @@ public class HandRoiProvider : MonoBehaviour
     readonly List<XRHandSubsystem> subsystems = new List<XRHandSubsystem>();
     readonly HandCropGeometry.Crop[] candidates = new HandCropGeometry.Crop[2];
     readonly bool[] available = new bool[2];
-    struct Anchor { public Vector2 Pixel; public float Span, Scale; }
+    struct Anchor { public Vector2 Pixel; public float Span, Scale; public Pose Palm; }
     sealed class Focus
     {
         public bool Valid, FullFrame;
@@ -34,6 +35,8 @@ public class HandRoiProvider : MonoBehaviour
     int emptyCrops, recoveryFrames;
     HoldingHandMode lastMode;
     int frameWidth, frameHeight;
+    Pose cropHead;
+    XRCameraIntrinsics cropIntrinsics;
 
     public string ModeLabel => mode == HoldingHandMode.Auto ? "Hand: Auto" :
         mode == HoldingHandMode.Off ? "Crop: Off" : "Hand: " + mode;
@@ -164,6 +167,8 @@ public class HandRoiProvider : MonoBehaviour
         { LastNote = "Full frame · Locating cards near hand"; return full; }
         LastHand = hand;
         LastCropped = true;
+        cropHead = trackedHead;
+        cropIntrinsics = intrinsics;
         int percent = Mathf.RoundToInt(100f*candidates[hand].Width*candidates[hand].Height/width/height);
         LastNote = (hand == 0 ? "Left" : "Right") + (refined ? " hand · Cards focused" : " hand · Locating cards") +
             $"\nRegion: {percent}% of photo";
@@ -230,7 +235,7 @@ public class HandRoiProvider : MonoBehaviour
         if (span < 8 && Project(palmInHead + new Vector3(.065f, 0, 0), intrinsics, width, height, out var edge))
             span = Vector2.Distance(pixel, edge);
         span = Mathf.Clamp(span, 12, Mathf.Min(width, height)*.12f);
-        anchor = new Anchor { Pixel = pixel, Span = span, Scale = 1/palmInHead.z };
+        anchor = new Anchor { Pixel = pixel, Span = span, Scale = 1/palmInHead.z, Palm = palm };
         candidateReason[index] = $"palmHead={palmInHead:F2} pixel={pixel:F0} span={span:F0} evidence={focus[index].Members}";
         return true;
     }
@@ -260,7 +265,31 @@ public class HandRoiProvider : MonoBehaviour
         return valid;
     }
 
-    static bool TryGetTrackedHead(out Pose pose)
+    internal bool TryGetOverlayFrame(ARCameraManager camera, HandCropGeometry.Crop crop, out HandScanOverlay.Frame frame)
+    {
+        frame = default;
+        if (!LastCropped || LastHand < 0 || camera == null ||
+            !camera.TryGetComponent<Camera>(out var viewCamera))
+            return false;
+
+        var scale = new Vector2((float)frameWidth / cropIntrinsics.resolution.x,
+            (float)frameHeight / cropIntrinsics.resolution.y);
+        frame = new HandScanOverlay.Frame(viewCamera, cropHead, anchors[LastHand].Palm, LastHand,
+            Vector2.Scale(cropIntrinsics.focalLength, scale), Vector2.Scale(cropIntrinsics.principalPoint, scale),
+            crop, calibration.OpticalFromHead, Time.unscaledTime);
+        return true;
+    }
+
+    internal bool TryGetPalmPose(int index, out Pose pose)
+    {
+        pose = default;
+        FindHands();
+        if (hands == null || !hands.running) return false;
+        var hand = index == 0 ? hands.leftHand : hands.rightHand;
+        return hand.isTracked && hand.GetJoint(XRHandJointID.Palm).TryGetPose(out pose);
+    }
+
+    internal static bool TryGetTrackedHead(out Pose pose)
     {
         pose = default;
         var device = InputDevices.GetDeviceAtXRNode(XRNode.Head);

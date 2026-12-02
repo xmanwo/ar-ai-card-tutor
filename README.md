@@ -57,9 +57,8 @@ Full setup guide: [`docs/Setup_Guide.md`](docs/Setup_Guide.md).
 ## Current Quest implementation
 
 The working scene is `unity/AICardTutor/Assets/Scenes/SampleScene.unity`.
-Build and run the Android app on Quest 3. The existing manual workflow is preserved:
-scan the discard and hand separately, review each result, and Confirm. A Wild discard
-also needs its active colour selected. Confirmed results stay frozen until Rescan.
+Build and run the Android app on Quest 3. Scan and confirm the starting discard and hand
+separately. A Wild discard also needs its active colour selected.
 
 - Card faces replace the long hand text list, including repeated cards and pagination.
 - The left preview shows the original photo and the actual cropped recognition input
@@ -67,7 +66,14 @@ also needs its active colour selected. Confirmed results stay frozen until Resca
 - Auto focus uses tracked palms to choose a nearby card-corner cluster. The cluster
   determines crop size; head/hand tracking follows its movement. Left, Right and Off
   remain optional overrides. Missing tracking, empty crops and tracking jumps recover
-  through full-frame recognition. This is still a manual scan, not continuous game tracking.
+  through full-frame recognition.
+- During a cropped hand scan, a green outline marks the recognition region over the
+  tracked hand and smaller boxes mark recognised UNO indices.
+- The five-second hand scan timer and freeze control still apply. After the starting
+  position is confirmed, a stable scan can add drawn cards. When one ordinary card
+  is absent in two consecutive complete scans and the rules allow the play, the table
+  panel shows it in the discard slot and removes it from the hand. For a Wild, use
+  Scan Discard, choose its active colour and Confirm.
 - Explain / Give a hint request a DeepSeek explanation through the PC service. The
   local rules engine remains authoritative. API keys are prompted locally, never
   stored in Unity assets, and no model request is made until an AI button is used.
@@ -81,9 +87,9 @@ also needs its active colour selected. Confirmed results stay frozen until Resca
    No separate model download or Git LFS is required. `weights-manifest.json`
    records file sizes and SHA-256 checksums; the candidate's adjacent JSON model
    card records data credits and evaluation limits. See [`yolo/README.md`](yolo/README.md).
-3. Run **one** service launcher: `run_trained_hand_test.bat` for the candidate,
-   or `run_ai_server.bat` for the original `best.pt`. Enter your own DeepSeek key
-   and keep the window open. `check_deepseek.bat` is an optional connectivity test.
+3. Run **one** service launcher. `run_ai_server.bat` and `run_scan_only.bat` default
+   to the trained candidate. Set `UNO_MODEL` to the path to `best.pt` to use the
+   baseline. Enter a DeepSeek key when using the AI launcher.
 4. Connect Quest by USB, allow USB debugging, and run `connect_quest_usb.bat`.
    Repeat the forwarding step after reconnecting USB. The app uses
    `http://127.0.0.1:8000`; changing PC model weights does not require rebuilding the APK.

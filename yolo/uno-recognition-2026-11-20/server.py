@@ -22,7 +22,7 @@ YOLO_ROOT = Path(
 # Packaged copy: the model can be picked from the environment. The original handoff
 # copy hard-coded models/best.pt and ignored UNO_MODEL.
 MODEL_PATH = Path(
-    os.environ.get("UNO_MODEL", str(YOLO_ROOT / "models" / "best.pt"))
+    os.environ.get("UNO_MODEL", str(YOLO_ROOT / "models" / "best_hand_candidate_20261121.pt"))
 ).resolve()
 
 if not (YOLO_ROOT / "detect_v2.py").is_file():

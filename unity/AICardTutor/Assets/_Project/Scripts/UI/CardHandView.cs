@@ -228,7 +228,9 @@ public class CardHandView : MonoBehaviour
                     ? top.Value : top.Color + " " + top.Value);
             if (!reviewingTop && owner.session != null && !string.IsNullOrEmpty(owner.session.ActiveColor))
                 meta.Append('\n').Append(Local("Active colour: ", "生效颜色：")).Append(owner.session.ActiveColor);
+            bool playedTop = !reviewingTop && top != null && owner.session.LastPlayed == owner.session.Discard;
             meta.Append('\n').Append(reviewingTop ? Local("Review", "待确认") :
+                playedTop ? new TextRef("scan.playedLabel").Resolve() :
                 top != null ? Local("Confirmed", "已确认") : Local("Not scanned", "未扫描"));
             discardMeta.text = meta.ToString();
         }

@@ -9,7 +9,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 set "UNO_YOLO_DIR=%~dp0"
-if not defined UNO_MODEL set "UNO_MODEL=%~dp0models\best.pt"
+if not defined UNO_MODEL set "UNO_MODEL=%~dp0models\best_hand_candidate_20261121.pt"
 
 echo Starting the recognition service on port 8000.
 echo   model : %UNO_MODEL%

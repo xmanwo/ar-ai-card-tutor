@@ -218,7 +218,8 @@ public class HandRescanHud : MonoBehaviour
         foreach (var line in FindObjectsByType<LineRenderer>(FindObjectsInactive.Include,
                      FindObjectsSortMode.None))
         {
-            if (line.GetComponentInParent<HandRescanHud>() != null) continue;
+            if (line.GetComponentInParent<HandRescanHud>() != null ||
+                line.GetComponentInParent<HandScanOverlay>() != null) continue;
             line.enabled = false;
             if (!mutedLines.Contains(line)) mutedLines.Add(line);
         }

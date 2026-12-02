@@ -6,7 +6,7 @@ using UnityEngine;
 /// <summary>
 /// Editor-only checks for the rules and for the tutor chain.
 ///
-/// Two menus, on purpose:
+/// Debug menus:
 ///
 ///   Run Rule Tests   - builds card lists in memory and calls the rule engine directly. Touches no
 ///                      scene object, needs no Play mode, writes no file. Use it to answer "is the
@@ -121,6 +121,97 @@ public static class TutorDebugMenu
             Debug.Log(report.ToString());
         else
             Debug.LogError(report.ToString());
+    }
+
+    [MenuItem(Menu + "Run Hand Scan Tests", priority = 21)]
+    public static void RunHandScanTests()
+    {
+        var fixture = new GameObject("Hand Scan Test");
+        try
+        {
+            var session = fixture.AddComponent<GameSessionState>();
+            CardEntry[] Cards(params string[] labels) =>
+                System.Array.ConvertAll(labels, label => CardEntry.FromLabel(label, .9f, null));
+            int passed = 0;
+            void Expect(bool valid, string description)
+            {
+                if (!valid) throw new System.InvalidOperationException(description);
+                passed++;
+                Debug.Log("[HandScanTests] PASS " + description);
+            }
+
+            void SetPosition(string top, params string[] hand)
+            {
+                if (!session.TrySave(ScanTarget.Hand, Cards(hand), null, out var error) ||
+                    !session.TrySave(ScanTarget.Discard, Cards(top), null, out error))
+                    throw new System.InvalidOperationException(error);
+            }
+
+            Expect(!session.TryApplyHandScan(Cards("Red 2"), null, out _) && !session.HasHand,
+                "The first hand still needs Confirm");
+            SetPosition("Yellow 2", "Yellow 7", "Blue 3");
+            string existing = session.Hand[0].id;
+            Expect(session.TryApplyHandScan(Cards("Blue 3", "Yellow 7", "Blue 3"), null, out int drew) &&
+                drew == 1 && session.Hand.Count == 3 && session.Hand[0].id == existing,
+                "A duplicate draw adds one card and retains existing IDs");
+            Expect(!session.TryApplyHandScan(Cards("Blue 3", "Yellow 7", "Blue 3"), null, out _) &&
+                session.Hand.Count == 3, "Seeing the same cards again does not draw them again");
+            var bluePair = Cards("Blue 3", "Blue 3");
+            Expect(!session.TryApplyHandScan(bluePair, null, out _) &&
+                session.Discard.value == "2" && session.Hand.Count == 3,
+                "The first missed round cannot play a card");
+            session.TryApplyHandScan(Cards("Yellow 7", "Blue 3", "Blue 3"), null, out _);
+            Expect(!session.TryApplyHandScan(bluePair, null, out _), "Reappearance breaks the streak");
+            Expect(session.TryApplyHandScan(bluePair, null, out drew) && drew == 0 &&
+                session.Hand.Count == 2 && session.Discard.id == existing && session.LastPlayed == session.Discard &&
+                session.ActiveColor == "Yellow", "The second legal miss moves exactly one card to the discard");
+
+            SetPosition("Yellow 2", "Green 7", "Blue 3");
+            var onlyBlue = Cards("Blue 3");
+            session.TryApplyHandScan(onlyBlue, null, out _);
+            Expect(!session.TryApplyHandScan(onlyBlue, null, out _) && session.Hand.Count == 2 &&
+                session.Discard.value == "2", "Illegal disappearances leave the hand and discard intact");
+            Expect(!session.TryApplyHandScan(Cards("Green 7", "Yellow 9"), null, out _) &&
+                session.Hand[1].DisplayName == "Blue 3", "A same-size label replacement is not a draw or play");
+
+            SetPosition("Yellow 2", "Yellow 7");
+            var empty = Cards();
+            session.TryApplyHandScan(empty, null, out _);
+            session.TryApplyHandScan(null, null, out _);
+            Expect(!session.TryApplyHandScan(empty, null, out _) && session.Hand.Count == 1,
+                "An interrupted scan clears missing-round evidence");
+            Expect(session.TryApplyHandScan(empty, null, out _) && session.Hand.Count == 0 &&
+                session.Discard.value == "7", "Two complete empty rounds can play the final legal card");
+
+            SetPosition("Yellow 2", "Wild", "Blue 3");
+            session.TryApplyHandScan(onlyBlue, null, out _);
+            Expect(!session.TryApplyHandScan(onlyBlue, null, out _) && session.WaitingForWildDiscard &&
+                session.Discard.color == "Yellow" && session.Hand.Count == 2, "Wild waits for Scan Discard");
+            Expect(!session.TrySave(ScanTarget.Discard, Cards("Wild"), null, out _) &&
+                session.Hand.Count == 2, "Confirm still requires a valid Wild colour");
+            Expect(session.TrySave(ScanTarget.Discard, Cards("Wild"), "Red", out _) &&
+                session.ActiveColor == "Red" && session.Hand.Count == 1 && session.LastPlayed == session.Discard,
+                "Confirming the Wild sets its colour and removes the identified card");
+
+            var overlay = typeof(CardScanClient).Assembly.GetType("HandScanOverlay", true);
+            var frameType = overlay.GetNestedType("Frame", System.Reflection.BindingFlags.NonPublic);
+            var frame = System.Activator.CreateInstance(frameType, null, Pose.identity,
+                new Pose(new Vector3(0, 0, .6f), Quaternion.identity), 0,
+                new Vector2(800, 800), new Vector2(320, 240), new HandCropGeometry.Crop(0, 0, 640, 480),
+                new[] { new Pose(new Vector3(-.03f, 0, 0), Quaternion.identity),
+                    new Pose(new Vector3(.03f, 0, 0), Quaternion.identity) }, 0f);
+            var project = overlay.GetMethod("TryProject",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var args = new object[] { frame, new Vector2(400, 200), Vector3.zero };
+            Expect((bool)project.Invoke(null, args) &&
+                Vector3.Distance((Vector3)args[2], new Vector3(.06f, -.03f, 0)) < .0001f,
+                "An RGB pixel projects at palm depth with the expected axes and lens offsets");
+            Debug.Log($"[HandScanTests] {passed}/{passed} passed");
+        }
+        finally
+        {
+            Object.DestroyImmediate(fixture);
+        }
     }
 
     /// <summary>

@@ -61,6 +61,24 @@ public class ScanPanel : MonoBehaviour, IScanView
     internal bool HandScanCanRun => automaticHandScan && !discardPending && session != null && session.Discard != null;
     internal bool CanHoldHandScan => HandScanCanRun && (handFocused || handLocked);
     internal bool CanRescanCurrent => !automaticHandScan || (!discardPending && ActiveTarget == ScanTarget.Hand);
+    internal bool HasLiveHandBaseline => session != null && session.ReadyForTutor;
+
+    internal void BreakHandScanStreak()
+    {
+        if (session != null) session.BreakHandScanStreak();
+    }
+
+    internal bool TryApplyLiveHandRound(IReadOnlyList<CardEntry> cards, out string message)
+    {
+        message = null;
+        if (!HasLiveHandBaseline || !session.TryApplyHandScan(cards, tutor != null ? tutor.ruleSet : null, out int drawn))
+            return false;
+        message = (drawn > 0
+            ? new TextRef(drawn == 1 ? "scan.drewOne" : "scan.drewMany", new TextVar("n", drawn.ToString()))
+            : new TextRef("scan.played", new TextVar("card", session.LastPlayed.DisplayName))).Resolve();
+        if (tutor != null) tutor.Evaluate();
+        return true;
+    }
 
     [Header("Placement")]
     [Tooltip("Reparent to the head camera on start so the panel always sits in view, " +
@@ -691,6 +709,9 @@ public class ScanPanel : MonoBehaviour, IScanView
         if (state == ScanState.Seeking && ActiveTarget == ScanTarget.Discard)
             return new TextRef(client != null && client.StartupDiscardPending
                 ? "scan.showDiscard" : "scan.startDiscard").Resolve();
+        if (state != ScanState.Scanning && ActiveTarget == ScanTarget.Hand &&
+            session != null && session.WaitingForWildDiscard)
+            return new TextRef("scan.confirmWildDiscard").Resolve();
         return $"{TargetName}: {StatusLine(state, cards, message)}";
     }
 
@@ -817,6 +838,7 @@ public class ScanPanel : MonoBehaviour, IScanView
                     : "No cards detected";
 
             case ScanState.Confirmed:
+                if (!string.IsNullOrEmpty(message)) return message;
                 return new TextRef(cards.Count == 1 ? "scan.confirmedOne" : "scan.confirmedMany",
                     new TextVar("n", cards.Count.ToString())).Resolve();
 
