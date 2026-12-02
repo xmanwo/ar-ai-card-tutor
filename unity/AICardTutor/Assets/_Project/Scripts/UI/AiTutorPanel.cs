@@ -35,7 +35,9 @@ public class AiTutorPanel : MonoBehaviour
         client.tutor = tutorPanel.tutor;
 
         var root = new GameObject("AiTutor", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        root.transform.SetParent(transform, false);
+        var scan = GetComponent<ScanPanel>();
+        var coach = scan != null ? scan.CoachRoot : null;
+        root.transform.SetParent(coach != null ? (Transform)coach : transform, false);
         ScanPanel.ApplyAiLayout((RectTransform)root.transform);
         var background = root.GetComponent<Image>();
         ScanPanel.StyleFloatingPanel(background);

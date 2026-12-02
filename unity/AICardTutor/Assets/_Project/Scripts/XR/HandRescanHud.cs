@@ -123,7 +123,7 @@ public class HandRescanHud : MonoBehaviour
 
         var cam = ScanPanel.FindHeadCamera();
         if (!PlaceAbovePhotoPanel())
-            AttachToCamera(cam);
+            AttachBelowPanel();
         if (cam != null && scanPanel != null && scanPanel.attachToCamera)
             BuildPlacementButton(cam);
 
@@ -131,13 +131,38 @@ public class HandRescanHud : MonoBehaviour
         LogSubsystemReport();
     }
 
+    /// <summary>Where the placement toggle sits, so the tutorial can point at it.</summary>
+    internal Transform PlacementAnchor => placementButton != null ? placementButton.transform : null;
+
     /// <summary>Call after adding controls at runtime; Start order must not decide which buttons work.</summary>
     public void RefreshPanelButtons()
     {
         if (scanPanel == null)
             scanPanel = FindFirstObjectByType<ScanPanel>();
-        panelButtons = scanPanel != null
-            ? scanPanel.GetComponentsInChildren<Button>(true) : new Button[0];
+        if (scanPanel == null)
+        {
+            panelButtons = new Button[0];
+            return;
+        }
+
+        // The coach rail is a separate canvas, so its buttons need to be collected too.
+        var list = new List<Button>(scanPanel.GetComponentsInChildren<Button>(true));
+        var coach = scanPanel.CoachRoot;
+        if (coach != null)
+        {
+            foreach (var b in coach.GetComponentsInChildren<Button>(true))
+                if (!list.Contains(b)) list.Add(b);
+        }
+
+        // The walkthrough uses its own canvas, so its Next/Skip buttons need collecting too.
+        var tutorial = FindFirstObjectByType<TutorialOverlay>();
+        if (tutorial != null)
+        {
+            foreach (var b in tutorial.GetComponentsInChildren<Button>(true))
+                if (!list.Contains(b)) list.Add(b);
+        }
+
+        panelButtons = list.ToArray();
     }
 
     /// <summary>
@@ -390,14 +415,31 @@ public class HandRescanHud : MonoBehaviour
         canvas.worldCamera = cam;
         canvas.sortingOrder = 201;
         var rect = (RectTransform)root.transform;
-        rect.SetParent(cam.transform, false);
-        rect.localPosition = new Vector3(0f, -0.24f, 0.8f);
-        var rigScale = cam.transform.lossyScale;
-        rect.localScale = new Vector3(unitsToMetres / Safe(rigScale.x),
-            unitsToMetres / Safe(rigScale.y), unitsToMetres / Safe(rigScale.z));
-        rect.sizeDelta = new Vector2(220f, 70f);
+        canvas.overrideSorting = true;
 
-        var target = NewRect("PlacementToggle", rect, 220f);
+        var coach = scanPanel != null ? scanPanel.CoachRoot : null;
+        if (coach != null)
+        {
+            // Under the coach rail: only visible when the learner looks left, never in the way.
+            rect.SetParent(coach, false);
+            rect.localRotation = Quaternion.identity;
+            rect.localScale = Vector3.one;
+            rect.anchorMin = rect.anchorMax = new Vector2(.5f, 0f);
+            rect.pivot = new Vector2(.5f, .5f);
+            rect.sizeDelta = new Vector2(200f, 62f);
+            rect.anchoredPosition3D = new Vector3(0f, -72f, 0f);
+        }
+        else
+        {
+            rect.SetParent(cam.transform, false);
+            rect.localPosition = new Vector3(0f, -0.24f, 0.8f);
+            var rigScale = cam.transform.lossyScale;
+            rect.localScale = new Vector3(unitsToMetres / Safe(rigScale.x),
+                unitsToMetres / Safe(rigScale.y), unitsToMetres / Safe(rigScale.z));
+            rect.sizeDelta = new Vector2(220f, 70f);
+        }
+
+        var target = NewRect("PlacementToggle", rect, 200f);
         target.sizeDelta = rect.sizeDelta;
         var background = target.gameObject.AddComponent<Image>();
         background.color = new Color32(64, 88, 108, 255);
@@ -408,11 +450,11 @@ public class HandRescanHud : MonoBehaviour
         placementButton.targetGraphic = background;
         placementButton.onClick.AddListener(TogglePanelPlacement);
 
-        var label = NewRect("Label", target, 208f);
-        label.sizeDelta = new Vector2(208f, 64f);
+        var label = NewRect("Label", target, 190f);
+        label.sizeDelta = new Vector2(190f, 56f);
         placementLabel = label.gameObject.AddComponent<TextMeshProUGUI>();
         placementLabel.text = scanPanel.PlacementLocked ? "Move UI" : "Lock UI";
-        placementLabel.fontSize = 34f;
+        placementLabel.fontSize = 30f;
         placementLabel.fontStyle = FontStyles.Bold;
         placementLabel.color = Paper;
         placementLabel.alignment = TextAlignmentOptions.Center;
@@ -481,6 +523,35 @@ public class HandRescanHud : MonoBehaviour
         canvasRect.anchoredPosition3D = new Vector3(18f, photoGap + diameter * 0.5f, 0f);
         Debug.Log($"[HandHud] Rescan aligned above {photoPanel.name}: diameter {diameter:F1}, gap {photoGap:F0}, depth offset 0.");
         return true;
+    }
+
+    /// <summary>Pins the rescan target under the table rail, in that canvas's own units.</summary>
+    void AttachBelowPanel()
+    {
+        if (scanPanel == null)
+        {
+            Debug.LogWarning("[HandHud] no ScanPanel found; leaving the HUD where it is.");
+            return;
+        }
+
+        // overrideSorting keeps the HUD above the rail once it is nested inside that canvas,
+        // but a world-space canvas still needs to know which camera renders it.
+        var ownCanvas = GetComponent<Canvas>();
+        if (ownCanvas != null) ownCanvas.worldCamera = ScanPanel.FindHeadCamera();
+
+        var panel = (RectTransform)scanPanel.transform;
+        canvasRect.SetParent(panel, false);
+        canvasRect.localRotation = Quaternion.identity;
+
+        // 200 canvas units is buttonSize metres, converted into the panel's UI units.
+        float diameter = buttonSize / Mathf.Max(.0001f, scanPanel.panelScale);
+        canvasRect.localScale = Vector3.one * (diameter / CanvasUnits);
+
+        canvasRect.anchorMin = canvasRect.anchorMax = new Vector2(.5f, 0f);
+        canvasRect.pivot = new Vector2(.5f, .5f);
+        canvasRect.anchoredPosition3D = new Vector3(0f, -90f, 0f);
+
+        Debug.Log($"[HandHud] Rescan pinned under {panel.name}: diameter {diameter:F0} UI units.");
     }
 
     void AttachToCamera(Camera cam)

@@ -89,6 +89,9 @@ public class ScanPanel : MonoBehaviour, IScanView
              "wherever it was dropped in the hierarchy.")]
     public bool attachToCamera = true;
 
+    [Tooltip("Play the seven-step walkthrough once when the app starts.")]
+    public bool showTutorialOnStart = true;
+
     [Tooltip("Local offset from the camera, in metres. X right, Y up, Z forward. " +
              "Kept nearer than the camera preview quad (z=1.0) so the two can never fight for depth.")]
     public Vector3 localOffset = new Vector3(0f, FloatingOffsetY, 0.85f);
@@ -247,7 +250,16 @@ public class ScanPanel : MonoBehaviour, IScanView
             return;
 
         bool runtime = Application.isPlaying;
-        float legalX = runtime ? RightPanelX : 60f;
+        if (runtime)
+        {
+            // The coach rail is a separate canvas, so its rule lines must move with it.
+            var coach = CoachRoot;
+            Reparent(tutorPanel.legalText, coach);
+            Reparent(tutorPanel.reasonText, coach);
+            Reparent(tutorPanel.blockedText, coach);
+        }
+
+        float legalX = 0f;
         float legalY = runtime ? 190f : 17f;
 
         // The local-rule headline sits at the top of the right coach rail.
@@ -289,9 +301,9 @@ public class ScanPanel : MonoBehaviour, IScanView
         float reasonHeight = Mathf.Min(reason, available - Mathf.Min(blocked, available * .5f));
         float blockedHeight = Mathf.Min(blocked, available - reasonHeight);
         float y = top - (available - reasonHeight - blockedHeight) * .55f;
-        Place(panel.reasonText?.rectTransform, CoachContentWidth, reasonHeight, RightPanelX, y - reasonHeight * .5f);
+        Place(panel.reasonText?.rectTransform, CoachContentWidth, reasonHeight, 0f, y - reasonHeight * .5f);
         y -= reasonHeight + gap;
-        Place(panel.blockedText?.rectTransform, CoachContentWidth, blockedHeight, RightPanelX, y - blockedHeight * .5f);
+        Place(panel.blockedText?.rectTransform, CoachContentWidth, blockedHeight, 0f, y - blockedHeight * .5f);
     }
 
     static float RuleTextHeight(TMP_Text line) => line == null || string.IsNullOrEmpty(line.text)
@@ -305,7 +317,7 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     internal static void ApplyAiLayout(RectTransform rect)
     {
-        Place(rect, RightPanelWidth, PanelHeight, RightPanelX, 0f);
+        Place(rect, RightPanelWidth, PanelHeight, 0f, 0f);
     }
 
     internal static float FooterCentreY => -PanelHeight * .5f + FooterPadding + FooterHeight * .5f;
@@ -415,6 +427,13 @@ public class ScanPanel : MonoBehaviour, IScanView
             button.targetGraphic.color = colour;
     }
 
+    static void Reparent(TMP_Text text, Transform parent)
+    {
+        if (text == null || parent == null) return;
+        var rect = text.rectTransform;
+        if (rect.parent != parent) rect.SetParent(parent, false);
+    }
+
     static void Place(RectTransform rect, float width, float height, float x, float y)
     {
         if (rect == null)
@@ -440,7 +459,36 @@ public class ScanPanel : MonoBehaviour, IScanView
     }
 
     Camera headCamera;
-    internal bool PlacementLocked { get; private set; }
+    internal bool PlacementLocked { get; private set; } = true;
+
+    /// <summary>Where the initial head pose put the two rails. Null until Start.</summary>
+    internal Transform RailRig { get; private set; }
+    internal Vector3 RailHead { get; private set; }
+    internal Vector3 RailForward { get; private set; } = Vector3.forward;
+
+    RectTransform coachRoot;
+
+    /// <summary>
+    /// The coach rail has its own world-space canvas so the two rails can sit at different yaw
+    /// angles. Sharing one canvas forces them into a single plane.
+    /// </summary>
+    internal RectTransform CoachRoot
+    {
+        get
+        {
+            if (coachRoot != null) return coachRoot;
+
+            var go = new GameObject("CoachPanel",
+                typeof(RectTransform), typeof(Canvas), typeof(TrackedDeviceGraphicRaycaster));
+            coachRoot = (RectTransform)go.transform;
+            coachRoot.sizeDelta = new Vector2(RightPanelWidth, PanelHeight);
+
+            var canvas = go.GetComponent<Canvas>();
+            canvas.renderMode = RenderMode.WorldSpace;
+            canvas.sortingOrder = 1;
+            return coachRoot;
+        }
+    }
 
     internal static Camera FindHeadCamera()
     {
@@ -458,7 +506,93 @@ public class ScanPanel : MonoBehaviour, IScanView
             return;
         }
 
-        FollowHeadCamera();
+        PlaceRails();
+        StartCoroutine(PlaceRailsWhenTracked());
+        if (showTutorialOnStart) StartCoroutine(ShowTutorialOnce());
+    }
+
+    bool tutorialShown;
+
+    /// <summary>Waits for tracking so the card lands in front of the wearer, not at the floor.</summary>
+    System.Collections.IEnumerator ShowTutorialOnce()
+    {
+        if (tutorialShown) yield break;
+        tutorialShown = true;
+
+        // Let the rails settle first; the card is placed from the same head snapshot.
+        for (int frame = 0; frame < 90; frame++)
+        {
+            if (headCamera != null && headCamera.transform.position.y > 0.3f) break;
+            yield return null;
+        }
+        yield return new WaitForSeconds(.6f);
+        TutorialOverlay.Show(this);
+    }
+
+    /// <summary>The camera sits at y=0 until tracking starts, which would pin the rails to the floor.</summary>
+    System.Collections.IEnumerator PlaceRailsWhenTracked()
+    {
+        for (int frame = 0; frame < 30; frame++)
+        {
+            if (headCamera != null && headCamera.transform.position.y > 0.3f) break;
+            yield return null;
+        }
+        PlaceRails();
+    }
+
+    /// <summary>How far to the side of the initial gaze each rail sits. Tune in the Inspector.</summary>
+    public float railYawDegrees = 45f;
+
+    /// <summary>Distance from the head to each rail centre, in metres.</summary>
+    public float railDistance = 0.85f;
+
+    /// <summary>
+    /// Pins both rails to the rig instead of the camera. They keep the yaw they had when the app
+    /// started, so the learner turns their head to read a rail instead of carrying it around.
+    /// </summary>
+    void PlaceRails()
+    {
+        var cam = headCamera;
+        if (cam == null) return;
+
+        var rig = cam.transform.parent != null ? cam.transform.parent : cam.transform;
+        Vector3 head = cam.transform.position;
+        Vector3 forward = cam.transform.forward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < .0001f) forward = Vector3.forward;
+        forward.Normalize();
+
+        RailRig = rig;
+        RailHead = head;
+        RailForward = forward;
+
+        PlaceRail((RectTransform)transform, rig, head, forward, railYawDegrees);
+        PlaceRail(CoachRoot, rig, head, forward, -railYawDegrees);
+    }
+
+    void PlaceRail(RectTransform rail, Transform rig, Vector3 head, Vector3 forward, float yaw)
+    {
+        if (rail == null) return;
+
+        rail.SetParent(rig, true);
+
+        Vector3 dir = Quaternion.AngleAxis(yaw, Vector3.up) * forward;
+        Vector3 pos = head + dir * Mathf.Max(.3f, railDistance);
+        pos.y += localOffset.y;
+        rail.position = pos;
+        rail.rotation = Quaternion.LookRotation(pos - head, Vector3.up);
+
+        // Cancel out any scale on the rig, otherwise the panel comes out the wrong size.
+        Vector3 s = rig.lossyScale;
+        rail.localScale = new Vector3(
+            panelScale / (s.x == 0f ? 1f : s.x),
+            panelScale / (s.y == 0f ? 1f : s.y),
+            panelScale / (s.z == 0f ? 1f : s.z));
+
+        var canvas = rail.GetComponent<Canvas>();
+        if (canvas != null) canvas.worldCamera = headCamera;
+
+        Debug.Log($"[ScanPanel] {rail.name} at {pos}, yaw {yaw:0} deg, scale {panelScale}");
     }
 
     internal bool TryTogglePlacementLock()
@@ -467,14 +601,14 @@ public class ScanPanel : MonoBehaviour, IScanView
             return false;
 
         if (PlacementLocked)
+        {
+            // Locked on the two rails -> hand the panel back to the head so it can be carried.
             FollowHeadCamera();
+        }
         else
         {
-            // A World Space canvas can recalculate its RectTransform on becoming a scene root.
-            var position = transform.position;
-            var rotation = transform.rotation;
-            transform.SetParent(null, true);
-            transform.SetPositionAndRotation(position, rotation);
+            // Following the head -> pin both rails at their 45-degree spots again.
+            PlaceRails();
         }
 
         PlacementLocked = !PlacementLocked;
@@ -490,6 +624,13 @@ public class ScanPanel : MonoBehaviour, IScanView
         transform.SetParent(cam.transform, false);
         transform.localPosition = localOffset;
         transform.localRotation = Quaternion.identity;
+
+        // The coach rail rides along as a child so both panels stay in view while following.
+        var coach = CoachRoot;
+        coach.SetParent(transform, false);
+        coach.localPosition = new Vector3(RightPanelX, 0f, 0f);
+        coach.localRotation = Quaternion.identity;
+        coach.localScale = Vector3.one;
 
         // Cancel out any scale on the rig, otherwise the panel comes out the wrong size.
         var rigScale = cam.transform.lossyScale;
@@ -532,6 +673,9 @@ public class ScanPanel : MonoBehaviour, IScanView
 
         if (confirmButton != null)
             confirmButton.onClick.RemoveListener(OnConfirm);
+
+        // The coach rail owns its own canvas; it is not a scene object.
+        if (coachRoot != null) Destroy(coachRoot.gameObject);
     }
 
     void OnScan()
