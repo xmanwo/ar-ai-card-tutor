@@ -76,7 +76,7 @@ def glyph_corners(texture, name):
     return masks
 
 
-def synthetic_hand(rng, textures, glyphs):
+def synthetic_hand(rng, textures, glyphs,with_instances=False):
     width, height = 768, 576
     base = np.asarray(rng.integers(55,150,3), np.float32)
     noise = rng.normal(0, rng.uniform(4,15), (height,width,1))
@@ -123,7 +123,7 @@ def synthetic_hand(rng, textures, glyphs):
         axes=(int(rng.integers(55,100)),110)
         cv2.ellipse(canvas,center,axes,0,0,360,skin,-1)
         cv2.ellipse(owner,center,axes,0,0,360,0,-1)
-    labels=[]
+    labels=[];identities=[]
     for cls,identity,polygon,ink in candidates:
         theoretical=np.count_nonzero(ink)
         visible=np.count_nonzero((ink>0)&(owner==identity))
@@ -132,8 +132,9 @@ def synthetic_hand(rng, textures, glyphs):
         if min(maximum-minimum)<8: continue
         x,y=(minimum+maximum)/2; w,h=maximum-minimum
         labels.append((cls,x/width,y/height,w/width,h/height))
+        identities.append(identity)
     if rng.random()<.4:canvas=cv2.GaussianBlur(canvas,(3,3),float(rng.uniform(.3,1)))
-    return canvas,labels
+    return (canvas,labels,identities) if with_instances else (canvas,labels)
 
 
 def main():

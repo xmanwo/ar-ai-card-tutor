@@ -4,7 +4,6 @@ using UnityEngine.XR;
 using UnityEngine.XR.Hands;
 using UnityEngine.XR.ARFoundation;
 using UnityEngine.XR.ARSubsystems;
-using Unity.XR.CoreUtils;
 
 /// <summary>Tracked palms guide selection; observed card corners determine the crop size.</summary>
 [DisallowMultipleComponent]
@@ -318,7 +317,8 @@ public class HandRoiProvider : MonoBehaviour
             if (!calibration.LeftOpticalFromHead.HasValue) return false;
             Pose lens = calibration.LeftOpticalFromHead.Value;
             Vector3 p = Quaternion.Inverse(lens.rotation) * (inHead - lens.position);
-            if (!HandCropGeometry.Project(p.x, p.y, p.z, intrinsics.focalLength.x, intrinsics.focalLength.y,
+            // Lens pose uses Unity's up-positive optical axis; JPEG rows run down from the top.
+            if (!HandCropGeometry.Project(p.x, -p.y, p.z, intrinsics.focalLength.x, intrinsics.focalLength.y,
                 intrinsics.principalPoint.x, intrinsics.principalPoint.y, intrinsics.resolution.x,
                 intrinsics.resolution.y, width, height, out double x, out double y)) return false;
             pixel = new Vector2((float)x, (float)y);
@@ -328,7 +328,7 @@ public class HandRoiProvider : MonoBehaviour
         foreach (Pose lens in calibration.OpticalFromHead)
         {
             Vector3 p = Quaternion.Inverse(lens.rotation) * (inHead - lens.position);
-            if (!HandCropGeometry.Project(p.x, p.y, p.z, intrinsics.focalLength.x, intrinsics.focalLength.y,
+            if (!HandCropGeometry.Project(p.x, -p.y, p.z, intrinsics.focalLength.x, intrinsics.focalLength.y,
                 intrinsics.principalPoint.x, intrinsics.principalPoint.y, intrinsics.resolution.x,
                 intrinsics.resolution.y, width, height, out double x, out double y)) continue;
             sumX += x; sumY += y; count++;
@@ -346,22 +346,33 @@ public class HandRoiProvider : MonoBehaviour
         return valid;
     }
 
-    internal bool TryGetOverlayFrame(ARCameraManager camera, HandCropGeometry.Crop crop, out HandScanOverlay.Frame frame)
+    // Display calibration only. This does not alter crop selection, card evidence or game state.
+    internal bool TryGetOverlayFrame(ARCameraManager camera,HandCropGeometry.Crop crop,int width,int height,
+        bool cropped,int frameId,float frameTime,out HandScanOverlay.Frame frame)
     {
-        frame = default;
-        if (!LastCropped || LastHand < 0 || camera == null || !calibration.LeftOpticalFromHead.HasValue)
-            return false;
-
-        var rig = camera.GetComponentInParent<XROrigin>();
-        var trackingOrigin = rig != null && rig.CameraFloorOffsetObject != null
-            ? rig.CameraFloorOffsetObject.transform : camera.transform.parent;
-        if (trackingOrigin == null) return false;
-        var scale = new Vector2((float)frameWidth / cropIntrinsics.resolution.x,
-            (float)frameHeight / cropIntrinsics.resolution.y);
-        frame = new HandScanOverlay.Frame(trackingOrigin, cropHead, anchors[LastHand].Palm, LastHand,
-            Vector2.Scale(cropIntrinsics.focalLength, scale), Vector2.Scale(cropIntrinsics.principalPoint, scale),
-            crop, calibration.LeftOpticalFromHead.Value, capturedAt);
+        frame=default;
+        if(camera==null || width<=0 || height<=0)return false;
+        var eye=camera.GetComponent<Camera>();if(eye==null)return false;
+        Vector2 focal=default,principal=default;Pose lens=default;bool calibrated=false;
+        if(camera.TryGetIntrinsics(out var intrinsics) && intrinsics.resolution.x>0 && intrinsics.resolution.y>0 &&
+            calibration.EnsureLoaded() && calibration.LeftOpticalFromHead.HasValue)
+        {
+            var scale=new Vector2((float)width/intrinsics.resolution.x,(float)height/intrinsics.resolution.y);
+            focal=Vector2.Scale(intrinsics.focalLength,scale);principal=Vector2.Scale(intrinsics.principalPoint,scale);
+            lens=calibration.LeftOpticalFromHead.Value;calibrated=true;
+        }
+        // A stretched uncalibrated image or an arbitrary 0.5 m plane cannot align to a nearby hand.
+        if(!calibrated || !TryGetDisplayDepth(out float depth))return false;
+        frame=new HandScanOverlay.Frame(eye,width,height,crop,cropped,frameId,frameTime,focal,principal,lens.rotation,true,lens.position,depth);
         return true;
+    }
+
+    internal bool TryGetDisplayDepth(out float depth)
+    {
+        depth=0;int hand=LastHand>=0 ? LastHand : selector.Selected;
+        if(hand<0 || !TryGetPalmPose(hand,out var palm) || !TryGetTrackedHead(out var head) ||
+            !ToHead(palm.position,head,out var relative) || relative.z<.15f || relative.z>1.8f)return false;
+        depth=relative.z;return true;
     }
 
     internal bool TryGetPalmPose(int index, out Pose pose)

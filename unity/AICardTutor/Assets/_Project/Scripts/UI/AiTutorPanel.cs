@@ -104,7 +104,7 @@ public class AiTutorPanel : MonoBehaviour
         heading.text = AiTutorClient.Local("COACH · DEEPSEEK", "教练 · DEEPSEEK");
         stepText.text = AiTutorClient.Local("1  Discard   ›   2  Hand   ›   3  Play",
             "1  桌顶   ›   2  手牌   ›   3  出牌");
-        var service = tutorView != null && tutorView.tutor != null ? tutorView.tutor : client.tutor;
+        var service = client.EffectiveTutor;
         var session = service != null ? service.session : null;
         title.text = session == null || session.Discard == null
             ? AiTutorClient.Local("Scan the discard", "扫描桌顶牌")

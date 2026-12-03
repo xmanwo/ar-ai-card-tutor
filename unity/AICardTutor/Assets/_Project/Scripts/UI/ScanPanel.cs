@@ -23,6 +23,8 @@ public class ScanPanel : MonoBehaviour, IScanView
     [Header("Tutor")]
     [Tooltip("Optional. When present, confirming a hand or the discard refreshes the advice.")]
     public TutorService tutor;
+    internal GameSessionState DisplaySession => client!=null && client.LiveTracking ? client.LiveSession : session;
+    internal TutorService DisplayTutor => client!=null && client.LiveTracking ? client.LiveTutor : tutor;
 
     /// <summary>
     /// Which pile the next scan targets. A game always starts by reading the discard pile, because
@@ -65,22 +67,25 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     internal void BreakHandScanStreak()
     {
-        if (session != null) session.BreakHandScanStreak();
+        if (DisplaySession != null) DisplaySession.BreakLiveVerification();
     }
 
     internal bool TryApplyLiveHandRound(IReadOnlyList<CardEntry> cards, int previousCount, out string message)
     {
         message = null;
-        if (session == null || client == null || !client.LiveTracking) return false;
-        var previousPlay = session.LastPlayed;
-        if (!session.TryApplyLiveHandScan(cards, previousCount, tutor != null ? tutor.ruleSet : null, out int drawn))
+        if (client == null || !client.LiveTracking || client.LiveSession==null) return false;
+        var live=client.LiveSession;
+        var previousPlay = live.LastPlayed;
+        int revision=live.LiveRules.Revision;
+        bool handChanged=live.TryApplyLiveHandScan(cards, previousCount, client.LiveTutor!=null ? client.LiveTutor.ruleSet : null, out int drawn);
+        if (!handChanged && revision==live.LiveRules.Revision)
             return false;
-        if (session.LastPlayed != previousPlay)
-            message = new TextRef("scan.played", new TextVar("card", session.LastPlayed.DisplayName)).Resolve();
+        if (live.LastPlayed != previousPlay)
+            message = new TextRef("scan.played", new TextVar("card", live.LastPlayed.DisplayName)).Resolve();
         else if (drawn > 0)
             message = new TextRef(drawn == 1 ? "scan.drewOne" : "scan.drewMany",
                 new TextVar("n", drawn.ToString())).Resolve();
-        if (tutor != null) tutor.Evaluate();
+        if (client.LiveTutor != null) client.LiveTutor.Evaluate();
         return true;
     }
 
@@ -456,6 +461,8 @@ public class ScanPanel : MonoBehaviour, IScanView
             Render(ScanState.Seeking, null, client.Cards, string.Empty);
 
         RefreshSavedState();
+        var rulesView=GetComponent<TutorPanel>();
+        if(rulesView!=null && DisplayTutor!=null)rulesView.Render(DisplayTutor.Current);
     }
 
     Camera headCamera;
@@ -956,6 +963,7 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     void RefreshSavedState()
     {
+        var saved=DisplaySession;
         if (savedStateText == null)
             return;
 
@@ -963,25 +971,25 @@ public class ScanPanel : MonoBehaviour, IScanView
         if (!savedStateText.enabled)
             return;
 
-        if (session == null)
+        if (saved == null)
         {
             savedStateText.text = "Saved state unavailable";
             return;
         }
 
         var text = new StringBuilder("Saved hand: ");
-        if (!session.HasHand)
+        if (!saved.HasHand)
             text.Append("not confirmed");
-        else for (int i = 0; i < session.Hand.Count; i++)
+        else for (int i = 0; i < saved.Hand.Count; i++)
         {
             if (i > 0) text.Append(", ");
-            text.Append(session.Hand[i].DisplayName);
+            text.Append(saved.Hand[i].DisplayName);
         }
 
         text.Append("\nSaved discard: ");
-        text.Append(session.Discard != null ? session.Discard.DisplayName : "not confirmed");
+        text.Append(saved.Discard != null ? saved.Discard.DisplayName : "not confirmed");
         text.Append("\nActive colour: ");
-        text.Append(session.ActiveColor ?? "not set");
+        text.Append(saved.ActiveColor ?? "not set");
         savedStateText.text = text.ToString();
     }
 

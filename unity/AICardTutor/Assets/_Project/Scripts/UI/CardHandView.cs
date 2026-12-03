@@ -24,6 +24,8 @@ public class CardHandView : MonoBehaviour
     Button previous, next;
     Button liveButton;
     TMP_Text liveButtonLabel;
+    TMP_Text liveRuleText,stackLabel,settleLabel;
+    Button sameStack,settlePenalty;
     TMP_FontAsset font;
     TutorService boundTutor;
     ScanState lastState;
@@ -35,7 +37,7 @@ public class CardHandView : MonoBehaviour
     sealed class Face
     {
         public string Id, Color, Value;
-        public bool Uncertain, Legal;
+        public bool Uncertain, Legal, Drawn, Live;
     }
 
     public void Initialize(ScanPanel panel)
@@ -97,12 +99,20 @@ public class CardHandView : MonoBehaviour
         liveButtonLabel = Text(liveButton.transform, "Label", new Vector2(114f, 28f), Vector2.zero, 15f);
         liveButtonLabel.alignment = TextAlignmentOptions.Center;
         liveButton.onClick.AddListener(() => { if (owner.client != null) owner.client.ToggleLive(); });
+        liveRuleText=Text(root,"LiveRuleAdvice",new Vector2(280,60),new Vector2(95,169),12);
+        liveRuleText.alignment=TextAlignmentOptions.TopLeft;
+        sameStack=SmallButton("ConfirmSameStack",new Vector2(142,25),new Vector2(10,125));
+        stackLabel=Text(sameStack.transform,"Label",new Vector2(138,23),Vector2.zero,11);stackLabel.alignment=TextAlignmentOptions.Center;
+        sameStack.onClick.AddListener(()=>owner.client?.ConfirmSameStack());
+        settlePenalty=SmallButton("SettleLivePenalty",new Vector2(142,25),new Vector2(162,125));
+        settleLabel=Text(settlePenalty.transform,"Label",new Vector2(138,23),Vector2.zero,11);settleLabel.alignment=TextAlignmentOptions.Center;
+        settlePenalty.onClick.AddListener(()=>owner.client?.SettleLivePenalty());
         RefreshLiveControl();
         BuildPhotoPanel();
         BuildDebugRow();
         if (owner.wildColorControls != null)
             owner.wildColorControls.transform.SetAsLastSibling();
-        boundTutor = owner.tutor;
+        boundTutor = owner.DisplayTutor;
         if (boundTutor != null) boundTutor.Changed += AdviceChanged;
         foreach (var hud in FindObjectsByType<HandRescanHud>(FindObjectsSortMode.None))
             hud.RefreshPanelButtons();
@@ -141,17 +151,19 @@ public class CardHandView : MonoBehaviour
                 });
             }
         }
-        else if (owner.session != null)
+        else if (owner.DisplaySession != null)
         {
-            var advice = owner.tutor != null ? owner.tutor.Current : null;
-            foreach (var card in owner.session.Hand)
+            var advice = owner.DisplayTutor != null ? owner.DisplayTutor.Current : null;
+            foreach (var card in owner.DisplaySession.Hand)
             {
                 bool legal = false;
                 if (advice != null && advice.Ready)
                     foreach (var candidate in advice.Legal)
                         if (candidate.id == card.id) { legal = true; break; }
                 result.Add(new Face { Id = card.id, Color = card.color, Value = card.value,
-                    Uncertain = card.uncertain, Legal = legal });
+                    Uncertain = card.uncertain, Legal = legal,
+                    Live = owner.client != null && owner.client.LiveTracking,
+                    Drawn = owner.client != null && owner.client.LiveTracking && owner.DisplaySession.IsRecentlyDrawn(card.id) });
             }
         }
         return result;
@@ -160,9 +172,17 @@ public class CardHandView : MonoBehaviour
     void Draw()
     {
         if (root == null) return;
+        var currentTutor=owner.DisplayTutor;
+        if(boundTutor!=currentTutor)
+        {
+            if(boundTutor!=null)boundTutor.Changed-=AdviceChanged;
+            boundTutor=currentTutor;
+            if(boundTutor!=null)boundTutor.Changed+=AdviceChanged;
+        }
         RefreshPhotoPanel();
         RefreshLiveControl();
         bool live = owner.client != null && owner.client.LiveTracking;
+        RefreshLiveRuleAdvice(live);
         bool reviewingHand = !live && lastTarget == ScanTarget.Hand && (lastState == ScanState.Reviewing ||
             (owner.client != null && owner.client.RetainingHandDraft));
         bool pickingWildColour = owner.wildColorControls != null && owner.wildColorControls.activeSelf;
@@ -176,8 +196,8 @@ public class CardHandView : MonoBehaviour
         handTitle.rectTransform.anchoredPosition = new Vector2(handLeft + titleWidth * 0.5f, 92f);
         ((RectTransform)previous.transform).anchoredPosition = new Vector2(185f, -142f);
         ((RectTransform)next.transform).anchoredPosition = new Vector2(232f, -142f);
-        var cards = HandFaces(live ? owner.client.LiveCards : reviewingHand ? lastDraft : null);
-        var advice = owner.tutor != null ? owner.tutor.Current : null;
+        var cards = HandFaces(reviewingHand ? lastDraft : null);
+        var advice = owner.DisplayTutor != null ? owner.DisplayTutor.Current : null;
         unoPill.SetActive(lastState != ScanState.Scanning && lastState != ScanState.Reviewing &&
             advice != null && advice.UnoAlert);
         var stamp = new StringBuilder(live ? "live:" : reviewingHand ? "review:" : "saved:");
@@ -189,7 +209,7 @@ public class CardHandView : MonoBehaviour
         Clear(handRow);
         Clear(discardSlot);
         string phase = live ? new TextRef("scan.liveLabel").Resolve() :
-            reviewingHand ? Local("Review", "待确认") : owner.session != null && owner.session.HasHand
+            reviewingHand ? Local("Review", "待确认") : owner.DisplaySession != null && owner.DisplaySession.HasHand
             ? Local("Saved", "已保存") : Local("Not saved", "未保存");
         if (tableLabel != null) tableLabel.text = Local("TABLE", "牌桌");
         if (discardLabel != null) discardLabel.text = Local("DISCARD PILE", "弃牌堆");
@@ -233,9 +253,9 @@ public class CardHandView : MonoBehaviour
             var card = lastDraft[0];
             if (card != null) top = new Face { Color = card.color, Value = card.value, Uncertain = card.uncertain };
         }
-        else if (!reviewingTop && owner.session != null && owner.session.Discard != null)
+        else if (!reviewingTop && owner.DisplaySession != null && owner.DisplaySession.Discard != null)
         {
-            var card = owner.session.Discard;
+            var card = owner.DisplaySession.Discard;
             top = new Face { Color = card.color, Value = card.value, Uncertain = card.uncertain };
         }
         discardTitle.text = Local("Top card", "桌顶牌") + "\n" +
@@ -246,9 +266,9 @@ public class CardHandView : MonoBehaviour
             meta.Append(top == null ? Local("No card", "无牌") :
                 string.Equals(top.Color, "Wild", System.StringComparison.OrdinalIgnoreCase)
                     ? top.Value : top.Color + " " + top.Value);
-            if (!reviewingTop && owner.session != null && !string.IsNullOrEmpty(owner.session.ActiveColor))
-                meta.Append('\n').Append(Local("Active colour: ", "生效颜色：")).Append(owner.session.ActiveColor);
-            bool playedTop = !reviewingTop && top != null && owner.session.LastPlayed == owner.session.Discard;
+            if (!reviewingTop && owner.DisplaySession != null && !string.IsNullOrEmpty(owner.DisplaySession.ActiveColor))
+                meta.Append('\n').Append(Local("Active colour: ", "生效颜色：")).Append(owner.DisplaySession.ActiveColor);
+            bool playedTop = !reviewingTop && top != null && owner.DisplaySession.LastPlayed == owner.DisplaySession.Discard;
             meta.Append('\n').Append(reviewingTop ? Local("Review", "待确认") :
                 playedTop ? new TextRef("scan.playedLabel").Resolve() :
                 top != null ? Local("Confirmed", "已确认") : Local("Not scanned", "未扫描"));
@@ -257,7 +277,7 @@ public class CardHandView : MonoBehaviour
         if (top != null)
         {
             CardColor activeColour = !reviewingTop && CardFaces.IsWild(CardFaces.ParseValue(top.Value))
-                ? CardFaces.ParseColor(owner.session.ActiveColor)
+                ? CardFaces.ParseColor(owner.DisplaySession.ActiveColor)
                 : CardColor.Unknown;
             Color? activeTint = ActiveWildTint(activeColour);
             MakeCard(discardSlot, top, Vector2.zero, new Vector2(100, 150), activeTint);
@@ -272,6 +292,27 @@ public class CardHandView : MonoBehaviour
                 ? lastDraft.Count + Local(" cards\nNeed 1", " 张牌\n需要 1 张")
                 : Local("Scan\nDiscard", "扫描\n桌顶");
         }
+    }
+
+    void RefreshLiveRuleAdvice(bool live)
+    {
+        liveRuleText.gameObject.SetActive(live);sameStack.gameObject.SetActive(live);settlePenalty.gameObject.SetActive(live);
+        if(!live)return;
+        var session=owner.DisplaySession;var rules=owner.DisplayTutor!=null ? owner.DisplayTutor.ruleSet : null;
+        var text=new StringBuilder(owner.client.LiveTableStatus??Local("Looking outside the hand zone","正在绿框外寻找桌顶"));
+        sameStack.interactable=settlePenalty.interactable=false;
+        if(session!=null)
+        {
+            int draw=session.LiveRules.SuggestedDraw(session.Hand,session.Discard,session.ActiveColor,rules);
+            text.Append('\n').Append(!session.HasHand ? Local("Verifying your hand","正在核验手牌") :
+                draw>0 ? Local($"If due: draw {draw}",$"轮到你且未结算时：摸 {draw} 张") :
+                session.WaitingForWildDiscard ? Local("Confirm the Wild colour","请确认万能牌颜色") :
+                Local("If your turn: use green cards","轮到你时：绿色牌可出"));
+            if(session.LiveRules.PendingPenalty>0 && session.LiveRules.CanStack(rules))text.Append(Local(" or stack same type","，或同类叠加"));
+            if(session.DrawVerificationRounds>0)text.Append('\n').Append(Local($"Verifying draw {session.DrawVerificationRounds}/3",$"正在核验摸牌 {session.DrawVerificationRounds}/3"));
+            sameStack.interactable=owner.client.CanConfirmSameStack;settlePenalty.interactable=session.LiveRules.PendingPenalty>0;
+        }
+        liveRuleText.text=text.ToString();stackLabel.text=Local("Same card stacked","确认同牌叠加");settleLabel.text=Local("Penalty settled","罚牌已结算");
     }
 
     void BuildPhotoPanel()
@@ -507,11 +548,23 @@ public class CardHandView : MonoBehaviour
             label.text = "?";
             label.alignment = TextAlignmentOptions.Center;
         }
-        if (activeTint.HasValue || card.Legal || card.Uncertain)
+        if (activeTint.HasValue || card.Uncertain || card.Legal && !card.Live)
         {
             var outline = image.gameObject.AddComponent<Outline>();
             outline.effectColor = activeTint ?? (card.Uncertain ? new Color(1, .65f, .08f) : new Color(.2f, 1, .5f));
             outline.effectDistance = new Vector2(3, -3);
+        }
+        if (card.Drawn)
+        {
+            var border=ImageSpaceRectangle.Create(rect,"DrawnBorder",new Color(.12f,.55f,1f),5);
+            ImageSpaceRectangle.Place(border,new ImageSpaceRectangle.Bounds(0,0,1,1));
+        }
+        if (card.Legal && card.Live)
+        {
+            var border=ImageSpaceRectangle.Create(rect,"PlayableBorder",new Color(.2f,1f,.5f),5);
+            // Blue outer edge remains visible when the just-drawn card is also playable.
+            float inset=card.Drawn ? 7f : 0f;
+            ImageSpaceRectangle.Place(border,new ImageSpaceRectangle.Bounds(inset/size.x,inset/size.y,1-inset/size.x,1-inset/size.y));
         }
         if (card.Uncertain)
         {

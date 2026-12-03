@@ -68,13 +68,68 @@ separately. A Wild discard also needs its active colour selected.
   remain optional overrides. Missing tracking, empty crops and tracking jumps recover
   through full-frame recognition.
 - The default Scan Hand / Confirm path uses the five-second timer and freeze control.
-- Select **Start Live** on the table panel to scan continuously. A green outline marks the
-  cropped recognition region on the physical hand. Smaller boxes follow recognised UNO
-  indices and refresh on each recognition reply. The hand fan updates after each completed
-  scan. The first valid Live scan can establish the hand, and later additions count as draws.
-  A confirmed discard enables automatic recording of legal ordinary cards after two
-  consecutive missing rounds. **Stop Live** returns to the manual controls. **Scan Discard**
-  also exits Live so you can select the active colour and confirm a Wild.
+- Select **Start Live** to reuse Scan Hand continuously. Each face needs at least five
+  agreeing recognition replies; the winning label uses its best-confidence observation.
+  Live retains its own verified hand and discard, separately from manual Scan/Confirm.
+  Starting Live reads a snapshot of the manually confirmed top card; Live plays/draws
+  never overwrite the manual hand, review draft, photo or saved discard. Stop Live
+  restores the manual view, and resuming Live retains its separate inventory.
+- Five agreeing replies establish a Live face; a new draw also needs three matching
+  completed scans plus duplicate-corner geometry checks. Already verified
+  cards do not have to repeat enrollment every round. Completed scans compare presence
+  against the retained inventory. Unrelated extra tracks cannot restart the round's
+  stability timer or inflate its retained-card count.
+- Two or more missing retained cards or an unstable round leave the Live hand unchanged.
+  One legal card missing in two consecutive completed scans moves from the Live hand to
+  its discard, even if unrelated extra detections appear. Those extra detections do not
+  simultaneously become draws. A recovered card, network error or broad occlusion resets
+  this missing-card streak. This policy relies on repeated absence and rules without a
+  movement path or a blue play zone.
+- A single verified addition counts as a normal draw only when all old retained cards remain
+  present and the old hand has no legal play against the confirmed top card. New draws receive a blue border; playable
+  Live cards receive a thick green border. A newly drawn playable card shows a blue outer
+  edge and a green inner edge. The latest draw marker remains until the next accepted
+  draw/play; switching modes does not clear the separate Live record.
+- Live recognizes hand cards only inside the green crop and checks the same frame outside
+  it for the discard. A purple box marks that table candidate; five agreeing camera replies
+  update the top. Ambiguous outside cards keep the previous confirmed top. Same-kind +2/+4
+  stacking uses the RuleSet switches; draw counts are conditional advice, never inferred turns.
+  Same-face stacks require explicit confirmation; repeated static frames do not add penalties.
+  See [Live delivery notes](docs/live_delivery_20261203.md) for the offline dependency package
+  and the current incomplete validation status.
+- A played Wild moves to the Live discard, then waits for its active colour. **Scan
+  Discard** exits Live and uses the existing scan/colour/Confirm controls. Reopening
+  Live reads that newly confirmed table snapshot while retaining its own hand.
+- **Tools → AR AI Card Tutor → Check Live hand stability and isolation** runs offline
+  Unity checks of voting, retained cards, occlusions, duplicate faces, legal/illegal
+  disappearances, draws, actual card borders and mode switching without camera/server/API
+  requests. These checks do not replace a Build And Run and Quest test.
+- Recognition rectangles use the same normalized 2D image bounds as the original photo
+  overlay, rendered through a transparent camera canvas for XR. There are no spatial
+  card objects, wrist-rotation anchors or LineRenderers. Both the green crop and all
+  raw corner boxes commit together when the matching scan reply arrives.
+- The image-to-eye mapping uses the RGB lens rotation, translation and intrinsics.
+  JPEG top-left Y and the up-positive optical Y are explicitly converted in both the
+  forward hand crop and inverse display projection. The holding palm's current
+  distance sets the canvas's binocular disparity; it is no longer fixed at 0.5 m.
+  This is an approximate common display depth, not a measured depth for each card.
+- Between recognition replies, display-only RGB patch matching runs on a small CPU
+  image at up to 12 Hz. Independent matching patches must agree before moving a
+  corner box. Occluded or ambiguous patches hide the corresponding visual box;
+  they do not remove a card from the saved hand or create a played-card event.
+  New inference replies restore the exact detected bounds. Motion matching changes
+  neither YOLO requests nor the rules/session logic.
+- Display age is measured from camera capture, not HTTP response arrival. Frames
+  older than 1.5 seconds and out-of-order replies cannot replace newer geometry.
+  Calibration or initial holding-hand distance must be available to show the scene
+  overlay; the normal recognition pipeline continues independently.
+- Run **Tools → AR AI Card Tutor → Check 2D recognition boxes** for isolated Unity
+  checks of photo/HUD parity, real Quest lens metadata, physical up/down direction,
+  forward/inverse projection, near-hand parallax, synchronized replies, stale-frame
+  rejection, image translation/lighting changes and occlusion rejection. The tests
+  use no server, paid API, APK build or headset input. Actual Quest alignment and
+  runtime performance still need a rebuilt application and an in-headset test,
+  especially during fast motion, card tilt or different card depths.
 - Explain / Give a hint request a DeepSeek explanation through the PC service. The
   local rules engine remains authoritative. API keys are prompted locally, never
   stored in Unity assets, and no model request is made until an AI button is used.

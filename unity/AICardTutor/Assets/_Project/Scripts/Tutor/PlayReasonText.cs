@@ -18,6 +18,9 @@ public static class PlayReasonText
 
         switch (check.Reason)
         {
+            case PlayReason.DrawPenalty:return new TextRef("why.livePenalty",new TextVar("card",cardName));
+            case PlayReason.StackDrawTwo:
+            case PlayReason.StackDrawFour:return new TextRef("why.liveStack",new TextVar("card",cardName));
             case PlayReason.SameColor:
                 return new TextRef(topIsWild ? "why.activeColourMatch" : "why.sameColor",
                     new TextVar("card", cardName),

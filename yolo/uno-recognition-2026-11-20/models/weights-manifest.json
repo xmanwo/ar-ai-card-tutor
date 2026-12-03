@@ -1,5 +1,5 @@
 {
-  "published_date": "2026-11-23",
+  "published_date": "2026-12-03",
   "format": "Ultralytics YOLOv8 PyTorch inference checkpoint",
   "files": [
     {
@@ -13,6 +13,13 @@
       "role": "trained_candidate",
       "bytes": 22556522,
       "sha256": "ec3a223a91e5641fd0dad7e5af8326b044e4965179a48c3979aab90a6f71cc3f"
+    },
+    {
+      "file": "best_hand_lowlight_20261202.pt",
+      "role": "default_trained_live",
+      "bytes": 22555946,
+      "sha256": "c897dcf792b25a0e841dbe2f9a53cb5b84245556b78f2baa0862915d7a7ce554",
+      "details": "docs/recognition_training_20261202.md"
     }
   ],
   "classes": 54,

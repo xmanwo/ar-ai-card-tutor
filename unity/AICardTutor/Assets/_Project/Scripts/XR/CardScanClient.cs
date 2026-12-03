@@ -100,6 +100,13 @@ public class CardScanClient : MonoBehaviour
     public bool LiveTracking { get; private set; }
     public IReadOnlyList<CardEntry> LiveCards { get; private set; }
     public string LiveStatus { get; private set; }
+    public GameSessionState LiveSession { get; private set; }
+    public TutorService LiveTutor { get; private set; }
+    public RuleSet liveRuleSet;
+    public string LiveTableStatus { get; private set; }
+    readonly LiveTableTracker tableTracker=new LiveTableTracker();
+    HandScanOverlay tableOverlay;
+    RuleSet defaultLiveRules;
     public bool CanToggleLive => LiveTracking ||
         (view is ScanPanel panel && panel.session != null && capture != null && source != null &&
          State != ScanState.Scanning && !IsBusy);
@@ -123,6 +130,7 @@ public class CardScanClient : MonoBehaviour
     ICardScanSource source;
     FrameDiffWatcher watcher;
     Texture2D lastFrame;
+    Texture2D retainedManualFrame;
 
     readonly List<Track> tracks = new List<Track>();
     readonly List<int> activeCountHistory = new List<int>();
@@ -140,7 +148,10 @@ public class CardScanClient : MonoBehaviour
     HandScanOverlay handOverlay;
     ScanState stateBeforeLive;
     ScanTarget targetBeforeLive;
-    bool scanEnabledBeforeLive, resumeStartupDiscard, liveChangedSession;
+    bool scanEnabledBeforeLive, resumeStartupDiscard;
+    GameObject liveContext;
+    ConfirmedCard seededManualDiscard;
+    string noticeBeforeLive,errorBeforeLive;
     int liveReplies, liveFailures;
     float lastLiveReply, nextLiveRetry;
     readonly Dictionary<string, int> liveFocusReference = new Dictionary<string, int>();
@@ -160,6 +171,8 @@ public class CardScanClient : MonoBehaviour
         public readonly Dictionary<string, int> votes = new Dictionary<string, int>();
         public readonly Dictionary<string, float> labelConfidence = new Dictionary<string, float>();
         public readonly Dictionary<string, float[]> labelBoxes = new Dictionary<string, float[]>();
+        public readonly Dictionary<string, CardEntry> labelSamples = new Dictionary<string, CardEntry>();
+        public readonly HashSet<string> duplicateLabels = new HashSet<string>();
     }
 
     void Awake()
@@ -208,6 +221,10 @@ public class CardScanClient : MonoBehaviour
     {
         if (watcher != null)
             watcher.Dispose();
+        if (liveContext != null)
+        {if(Application.isPlaying)Destroy(liveContext);else DestroyImmediate(liveContext);}
+        ReleaseManualFrame();
+        if(defaultLiveRules!=null){if(Application.isPlaying)Destroy(defaultLiveRules);else DestroyImmediate(defaultLiveRules);}
     }
 
     void Update()
@@ -335,14 +352,18 @@ public class CardScanClient : MonoBehaviour
             fullHeight = capture.LastTexture.height,
             cropped = capture.LastScanCropped
         };
+        if(LiveTracking && frame.cropped)frame.sceneJpeg=capture.LastSceneJpeg;
         LastCapturedFrameId = frame.frameId;
         HandScanOverlay.Frame overlayFrame = default;
-        bool hasOverlayFrame = LiveTracking && frame.cropped && capture.handRoi != null &&
-            capture.handRoi.TryGetOverlayFrame(capture.cameraManager, frame.crop, out overlayFrame);
-        if (hasOverlayFrame)
+        bool hasOverlayFrame=LiveTracking && frame.cropped && capture.handRoi!=null &&
+            capture.handRoi.TryGetOverlayFrame(capture.cameraManager,frame.crop,frame.fullWidth,frame.fullHeight,
+                frame.cropped,frame.frameId,capture.LastCapturedAt,out overlayFrame);
+        DisplayImageMotion.Image overlayImage=null;
+        if(hasOverlayFrame)
         {
-            if (handOverlay == null) handOverlay = gameObject.AddComponent<HandScanOverlay>();
-            handOverlay.ShowRegion(capture.handRoi, overlayFrame);
+            if(handOverlay==null)handOverlay=gameObject.AddComponent<HandScanOverlay>();
+            handOverlay.Configure(capture.cameraManager,capture.handRoi);
+            overlayImage=DisplayImageMotion.Snapshot(frame.texture);
         }
 
         requestCount++;
@@ -389,8 +410,17 @@ public class CardScanClient : MonoBehaviour
 
         LastLatencyMs = result.latencyMs;
         LastNote = result.note;
+        if(LiveTracking && !frame.cropped)
+        {
+            // Full-frame recovery may locate the holding hand, but cannot enroll table cards
+            // into it or interpret loss while the hand zone is unavailable.
+            if(capture.handRoi!=null)capture.handRoi.RecordResult(result.cards);
+            LiveSession.BreakLiveVerification();LiveTableStatus=new TextRef("scan.liveNeedZone").Resolve();
+            LiveStatus=LiveTableStatus;Render();yield break;
+        }
+        var handCards=LiveTracking ? LiveSceneZones.HandOnly(result.cards,frame.crop) : result.cards;
 
-        int detected = result.cards != null ? result.cards.Count : 0;
+        int detected = handCards != null ? handCards.Count : 0;
         if (LiveTracking)
         {
             liveReplies++;
@@ -407,10 +437,11 @@ public class CardScanClient : MonoBehaviour
                 emptyFullFrameSeen = false;
             }
         }
-        if (hasOverlayFrame) handOverlay.ShowCorners(capture.handRoi, overlayFrame, result.cards);
+        if (hasOverlayFrame) handOverlay.ShowFrame(overlayFrame, result.cards,overlayImage);
+        if(LiveTracking && hasOverlayFrame)ObserveLiveTable(result,handCards,overlayFrame,overlayImage);
         if (target == ScanTarget.Hand && capture.handRoi != null)
-            capture.handRoi.RecordResult(result.cards);
-        ApplyDetections(result.cards, capture.LastTexture);
+            capture.handRoi.RecordResult(handCards);
+        ApplyDetections(handCards, capture.LastTexture);
 
         if (TryFreeze(detected))
             LogRound();
@@ -472,7 +503,9 @@ public class CardScanClient : MonoBehaviour
                 {
                     track.labelConfidence[label] = card.confidence;
                     track.labelBoxes[label] = card.bbox;
+                    track.labelSamples[label]=CardEntry.Snapshot(card);
                 }
+                if(card.duplicateSuspect)track.duplicateLabels.Add(label);
 
                 // Keep the best frame, not the latest: the last frame of a round is usually the
                 // one with a hand across it.
@@ -491,7 +524,10 @@ public class CardScanClient : MonoBehaviour
                 tracks.RemoveAt(i);
         }
 
-        activeCountHistory.Add(tracks.Count);
+        // Once the Live inventory is verified, unrelated extra boxes must not keep
+        // changing its stability count (e.g. the second index of the front Red 3).
+        activeCountHistory.Add(LiveTracking && LiveSession!=null && LiveSession.HasHand
+            ? RetainedLivePresenceCount() : tracks.Count);
 
         if (activeCountHistory.Count > stableWindow)
             activeCountHistory.RemoveAt(0);
@@ -525,7 +561,8 @@ public class CardScanClient : MonoBehaviour
         if (!AllSame(activeCountHistory))
             return false;                                 // F1
 
-        if (requestCount - lastNewTrackRequest < stableWindow)
+        if ((!LiveTracking || LiveSession==null || !LiveSession.HasHand) &&
+            requestCount - lastNewTrackRequest < stableWindow)
             return false;                                 // F2: something new just appeared
 
         if (!AllTracksMature())
@@ -548,13 +585,66 @@ public class CardScanClient : MonoBehaviour
 
     bool AllTracksMature()
     {
+        // Five replies establish a face, not a new identity for every scan round.
+        // Existing Live cards are retained; draw admission checks the new face's votes.
+        if(LiveTracking && LiveSession!=null && LiveSession.HasHand)
+        {
+            // A missing retained card must keep the fast two-round play path. Only an
+            // eligible draw with every retained card present waits for its own five replies.
+            if(RetainedLivePresenceCount()<LiveSession.Hand.Count)return true;
+            if(LiveSession.LiveRules.PendingPenalty==0)
+            {
+                var engine=new LiveRuleEngine(LiveTutor!=null?LiveTutor.ruleSet:null,LiveSession.LiveRules);
+                foreach(var held in LiveSession.Hand)
+                    if(engine.Check(held,LiveSession.Hand,LiveSession.Discard,LiveSession.ActiveColor).Legal)return true;
+            }
+            var remaining=new Dictionary<string,int>();
+            foreach(var held in LiveSession.Hand)
+            {string key=UnoCardKey.For(held.color,held.value);remaining.TryGetValue(key,out int n);remaining[key]=n+1;}
+            var visible=BuildResultCards();
+            foreach(var card in visible)
+            {
+                string key=UnoCardKey.For(card.color,card.value);
+                if(key!=null && remaining.TryGetValue(key,out int n) && n>0){remaining[key]=n-1;continue;}
+                if(!card.uncertain && !LiveDrawGeometry.SuspiciousAddition(card,visible) &&
+                    card.matchingObservations<GameSessionState.LiveConfirmationVotes)return false;
+            }
+            return true;
+        }
         foreach (var track in tracks)
         {
             if (track.hits < minTrackHits)
                 return false;
+            if (LiveTracking)
+            {
+                string label = WinningLabel(track,out int votes,out int total);
+                float confidence = track.labelConfidence.TryGetValue(label,out float score) ? score : track.bestConf;
+                if (votes < GameSessionState.LiveConfirmationVotes || total == 0 ||
+                    (float)votes/total < uncertainVoteShare || confidence < uncertainConfidence)
+                    return false;
+            }
         }
 
         return true;
+    }
+
+    int RetainedLivePresenceCount()
+    {
+        var remaining=new Dictionary<string,int>();
+        foreach(var card in LiveSession.Hand)
+        {
+            string key=UnoCardKey.For(card.color,card.value);
+            if(key==null)continue;remaining.TryGetValue(key,out int n);remaining[key]=n+1;
+        }
+        int present=0;
+        foreach(var track in tracks)
+        {
+            var card=CardEntry.FromLabel(WinningLabel(track,out _,out _),track.bestConf,null);
+            string key=UnoCardKey.For(card.color,card.value);
+            if(key!=null && remaining.TryGetValue(key,out int n) && n>0)
+            {present++;remaining[key]=n-1;}
+        }
+        return present;
     }
 
     void Freeze(bool unstable)
@@ -585,6 +675,7 @@ public class CardScanClient : MonoBehaviour
 
         Cards.Clear();
         Cards.AddRange(frozen);
+        ReleaseManualFrame();
         lastFrame = capture != null ? capture.LastTexture : null;
         Notice = unstable ? "Stopped early - the picture never settled." : null;
 
@@ -598,20 +689,7 @@ public class CardScanClient : MonoBehaviour
 
         foreach (var track in tracks)
         {
-            string label = track.bestLabel;
-            int bestVotes = 0;
-            int totalVotes = 0;
-
-            foreach (var vote in track.votes)
-            {
-                totalVotes += vote.Value;
-
-                if (vote.Value > bestVotes)
-                {
-                    bestVotes = vote.Value;
-                    label = vote.Key;
-                }
-            }
+            string label = WinningLabel(track,out int bestVotes,out int totalVotes);
 
             float share = totalVotes > 0 ? (float)bestVotes / totalVotes : 0f;
 
@@ -619,12 +697,32 @@ public class CardScanClient : MonoBehaviour
             float[] box = track.labelBoxes.TryGetValue(label, out float[] bestBox) ? bestBox : track.bestBbox;
             var entry = CardEntry.FromLabel(label, confidence, box);
             entry.uncertain = confidence < uncertainConfidence || share < uncertainVoteShare;
+            entry.matchingObservations = bestVotes;
+            if(track.labelSamples.TryGetValue(label,out var sample))
+            {
+                var saved=CardEntry.Snapshot(sample);entry.cardBounds=saved.cardBounds;entry.cardQuad=saved.cardQuad;
+                entry.ownershipConfidence=saved.ownershipConfidence;entry.duplicateSuspect=saved.duplicateSuspect;
+            }
+            entry.duplicateSuspect|=track.duplicateLabels.Contains(label);
             result.Add(entry);
         }
 
         // Left to right, so the list reads the same way every time.
         result.Sort((a, b) => CenterX(a).CompareTo(CenterX(b)));
         return result;
+    }
+
+    static string WinningLabel(Track track,out int bestVotes,out int totalVotes)
+    {
+        string label=track.bestLabel;bestVotes=totalVotes=0;float bestConfidence=-1;
+        foreach (var vote in track.votes)
+        {
+            totalVotes+=vote.Value;
+            float confidence=track.labelConfidence.TryGetValue(vote.Key,out float score) ? score : -1;
+            if (vote.Value>bestVotes || vote.Value==bestVotes && confidence>bestConfidence)
+            {label=vote.Key;bestVotes=vote.Value;bestConfidence=confidence;}
+        }
+        return label;
     }
 
     static float CenterX(CardEntry card)
@@ -648,19 +746,53 @@ public class CardScanClient : MonoBehaviour
         targetBeforeLive = ActiveTarget;
         scanEnabledBeforeLive = scanEnabled;
         resumeStartupDiscard = StartupDiscardPending;
+        noticeBeforeLive=Notice;errorBeforeLive=LastError;
+        if(lastFrame!=null && lastFrame!=retainedManualFrame)
+        {
+            ReleaseManualFrame();retainedManualFrame=Instantiate(lastFrame);
+            lastFrame=retainedManualFrame;
+        }
+        PrepareLiveContext(panel);
         LiveTracking = scanEnabled = true;
         ActiveTarget = ScanTarget.Hand;
-        LiveCards = null;
+        LiveCards = LiveSession.HasHand ? SavedLiveCards(LiveSession) : null;
         LiveStatus = new TextRef("scan.liveSearching").Resolve();
         liveFailures = 0;
         nextLiveRetry = 0f;
-        liveChangedSession = false;
         liveFocusReference.Clear();
-        panel.BreakHandScanStreak();
+        LiveSession.BeginLiveHand();LiveTutor.Evaluate();
         if (capture.handRoi != null) capture.handRoi.SetLive(true);
         BeginRound();
         Render();
         return true;
+    }
+
+    void PrepareLiveContext(ScanPanel panel)
+    {
+        if(liveContext==null)
+        {
+            liveContext=new GameObject("Live session (independent)");liveContext.SetActive(false);
+            liveContext.transform.SetParent(transform,false);liveContext.hideFlags=HideFlags.DontSave;
+            LiveSession=liveContext.AddComponent<GameSessionState>();
+            LiveTutor=liveContext.AddComponent<TutorService>();LiveTutor.session=LiveSession;
+            var chosen=liveRuleSet!=null ? liveRuleSet : panel.tutor!=null ? panel.tutor.ruleSet : null;
+            if(chosen==null){defaultLiveRules=ScriptableObject.CreateInstance<RuleSet>();chosen=defaultLiveRules;chosen.hideFlags=HideFlags.DontSave;}
+            LiveTutor.ruleSet=chosen;LiveTutor.logEvaluations=false;LiveSession.ConfigureLiveRules(chosen);
+            LiveSession.SeedLiveDiscard(panel.session);seededManualDiscard=panel.session.Discard;
+        }
+        else if(seededManualDiscard!=panel.session.Discard)
+        {
+            // An explicit new manual discard scan supplies table input; the two hands stay separate.
+            LiveSession.SeedLiveDiscard(panel.session);seededManualDiscard=panel.session.Discard;
+        }
+        liveContext.SetActive(true);
+    }
+
+    void ReleaseManualFrame()
+    {
+        if(retainedManualFrame==null)return;
+        if(Application.isPlaying)Destroy(retainedManualFrame);else DestroyImmediate(retainedManualFrame);
+        retainedManualFrame=null;
     }
 
     public void StopLive()
@@ -672,15 +804,13 @@ public class CardScanClient : MonoBehaviour
         ActiveTarget = targetBeforeLive;
         if (capture != null && capture.handRoi != null) capture.handRoi.SetLive(false);
         if (handOverlay != null) handOverlay.Hide();
-        if (view is ScanPanel panel) panel.BreakHandScanStreak();
-        // A saved Live update can make an earlier hand review stale.
-        bool staleReview = liveChangedSession && targetBeforeLive == ScanTarget.Hand;
-        if (staleReview) Cards.Clear();
-        lastFrame = null;
+        if(LiveSession!=null)LiveSession.BreakLiveVerification();
+        if(tableOverlay!=null)tableOverlay.Hide();
+        if(liveContext!=null)liveContext.SetActive(false);
         LiveCards = null;
         LiveStatus = null;
-        LastError = Notice = null;
-        SetState(staleReview ? ScanState.Confirmed : stateBeforeLive);
+        LastError=errorBeforeLive;Notice=noticeBeforeLive;
+        SetState(stateBeforeLive);
         Render();
     }
 
@@ -692,18 +822,60 @@ public class CardScanClient : MonoBehaviour
     void CompleteLiveRound(List<CardEntry> result, bool stable)
     {
         var panel = (ScanPanel)view;
-        int previousCount = LiveCards?.Count ?? panel.session.Hand.Count;
-        LiveCards = result.AsReadOnly();
+        int previousCount = LiveCards?.Count ?? LiveSession.Hand.Count;
         if (!stable) panel.BreakHandScanStreak();
         string update = null;
-        if (stable && panel.TryApplyLiveHandRound(result, previousCount, out update))
-            liveChangedSession = true;
-        LiveStatus = update ?? new TextRef(panel.session.WaitingForWildDiscard ? "scan.confirmWildDiscard" :
-            "scan.liveRecognising").Resolve();
+        if (stable) panel.TryApplyLiveHandRound(result, previousCount, out update);
+        // Raw scan observations remain available to ROI recovery, while the hand fan and
+        // text fallback share the retained, verified inventory and cannot flash raw mistakes.
+        LiveCards = LiveSession.HasHand ? SavedLiveCards(LiveSession) : null;
+        LiveStatus = update ?? new TextRef(LiveSession.WaitingForWildDiscard ? "scan.confirmWildDiscard" :
+            stable ? LiveSession.LiveNoticeKey : "scan.liveVerifying").Resolve();
+        Debug.Log($"[LiveScan] stable={stable} observed={result.Count} held={LiveSession.Hand.Count} " +
+            $"decision={LiveSession.LiveNoticeKey} played={LiveSession.LastPlayed?.DisplayName ?? "none"}");
         UpdateLiveFocus(result, stable);
         SetState(ScanState.Confirmed);
         Render();
     }
+
+    static IReadOnlyList<CardEntry> SavedLiveCards(GameSessionState session)
+    {
+        var result=new List<CardEntry>(session.Hand.Count);
+        foreach(var held in session.Hand)
+            result.Add(new CardEntry{color=held.color,value=held.value,source=held.source,confidence=held.confidence,
+                uncertain=held.uncertain,matchingObservations=GameSessionState.LiveConfirmationVotes});
+        return result.AsReadOnly();
+    }
+
+    void ObserveLiveTable(CardScanResult result,List<CardEntry> hand,HandScanOverlay.Frame frame,DisplayImageMotion.Image image)
+    {
+        if(!result.sceneSupported)
+        {LiveTableStatus=new TextRef("scan.liveUpdateServer").Resolve();return;}
+        var candidate=tableTracker.Observe(frame,result.tableCards,LiveSession.Discard);
+        if(candidate==null)
+        {
+            LiveTableStatus=new TextRef(tableTracker.Ambiguous?"scan.liveTableAmbiguous":"scan.liveTableSearching").Resolve();
+            if(tableTracker.Missing==3)LiveSession.LiveRules.AllowNextStackConfirmation();
+            return;
+        }
+        LiveTableStatus=new TextRef(tableTracker.Votes>=LiveTableTracker.RequiredVotes ? "scan.liveTableConfirmed" : "scan.liveTableChecking",
+            new TextVar("n",tableTracker.Votes.ToString())).Resolve();
+        if(tableOverlay==null){tableOverlay=gameObject.AddComponent<HandScanOverlay>();tableOverlay.StyleAsTable();tableOverlay.Configure(capture.cameraManager,null);}
+        var shown=CardEntry.Snapshot(candidate);if(shown.cardBounds!=null)shown.bbox=(float[])shown.cardBounds.Clone();
+        tableOverlay.ShowFrame(frame.AtDepth(tableTracker.Depth),new[]{shown},image);
+        if(tableTracker.Votes>=LiveTableTracker.RequiredVotes && LiveSession.TryApplyLiveTop(candidate,hand))
+        {
+            LiveTutor.Evaluate();LiveCards=LiveSession.HasHand?SavedLiveCards(LiveSession):null;Render();
+        }
+    }
+    public bool CanConfirmSameStack=>LiveTracking && tableTracker.Votes>=LiveTableTracker.RequiredVotes &&
+        tableTracker.Candidate!=null && LiveSession.Discard!=null &&
+        GameSessionState.SameFace(tableTracker.Candidate.color,tableTracker.Candidate.value,LiveSession.Discard.color,LiveSession.Discard.value) &&
+        LiveSession.LiveRules.CanStack(LiveTutor.ruleSet) && !LiveSession.LiveRules.SameCardStackLatched;
+    public void ConfirmSameStack()
+    {if(CanConfirmSameStack && LiveSession.ConfirmLiveSameStack()){LiveTutor.Evaluate();Render();}}
+    public void SettleLivePenalty()
+    {if(LiveTracking){LiveSession.LiveRules.Settle();LiveSession.BreakLiveVerification();LiveTutor.Evaluate();Render();}}
 
     void UpdateLiveFocus(List<CardEntry> result, bool stable)
     {
@@ -833,7 +1005,7 @@ public class CardScanClient : MonoBehaviour
             if (capture != null && capture.handRoi != null) capture.handRoi.ResetRound();
         }
         // Confirmed session data is stored independently; this list is only the new draft.
-        if (!LiveTracking && !AutomaticHandRound) { Cards.Clear(); lastFrame = null; }
+        if (!LiveTracking && !AutomaticHandRound) { Cards.Clear(); lastFrame = null; ReleaseManualFrame(); }
         LastCapturedFrameId = 0;
         tracks.Clear();
         activeCountHistory.Clear();

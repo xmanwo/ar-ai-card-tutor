@@ -77,6 +77,8 @@ public class TutorPanel : MonoBehaviour
 
     public void Render(TutorAdvice advice)
     {
+        if(scanPanel!=null && scanPanel.DisplayTutor!=null)
+            advice=scanPanel.DisplayTutor.Current ?? advice;
         if (advice == null)
             return;
 
