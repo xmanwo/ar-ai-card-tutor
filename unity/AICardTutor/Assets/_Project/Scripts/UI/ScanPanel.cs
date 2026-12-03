@@ -63,7 +63,8 @@ public class ScanPanel : MonoBehaviour, IScanView
     internal bool HandScanCanRun => automaticHandScan && (client == null || !client.LiveTracking) &&
         !discardPending && session != null && session.Discard != null;
     internal bool CanHoldHandScan => HandScanCanRun && (handFocused || handLocked);
-    internal bool CanRescanCurrent => !automaticHandScan || (!discardPending && ActiveTarget == ScanTarget.Hand);
+    internal bool CanRescanCurrent => !automaticHandScan || !discardQueued;
+    internal ScanTarget RescanTarget => HandScanCanRun ? ScanTarget.Hand : ActiveTarget;
 
     internal void BreakHandScanStreak()
     {
@@ -548,10 +549,13 @@ public class ScanPanel : MonoBehaviour, IScanView
     }
 
     /// <summary>How far to the side of the initial gaze each rail sits. Tune in the Inspector.</summary>
-    public float railYawDegrees = 45f;
+    public float railYawDegrees = 35f;
 
     /// <summary>Distance from the head to each rail centre, in metres.</summary>
     public float railDistance = 0.85f;
+
+    const float LockedRailHorizontalInset = 0.09f;
+    const float FollowingRailHorizontalInset = 0.05f;
 
     /// <summary>
     /// Pins both rails to the rig instead of the camera. They keep the yaw they had when the app
@@ -586,8 +590,11 @@ public class ScanPanel : MonoBehaviour, IScanView
         Vector3 dir = Quaternion.AngleAxis(yaw, Vector3.up) * forward;
         Vector3 pos = head + dir * Mathf.Max(.3f, railDistance);
         pos.y += localOffset.y;
-        rail.position = pos;
+        // Keep the original facing while shifting the centre along the horizontal axis.
         rail.rotation = Quaternion.LookRotation(pos - head, Vector3.up);
+        Vector3 right = Vector3.Cross(Vector3.up, forward);
+        float side = Vector3.Dot(pos - head, right);
+        rail.position = pos + right * (Mathf.MoveTowards(side, 0f, LockedRailHorizontalInset) - side);
 
         // Cancel out any scale on the rig, otherwise the panel comes out the wrong size.
         Vector3 s = rig.lossyScale;
@@ -599,7 +606,7 @@ public class ScanPanel : MonoBehaviour, IScanView
         var canvas = rail.GetComponent<Canvas>();
         if (canvas != null) canvas.worldCamera = headCamera;
 
-        Debug.Log($"[ScanPanel] {rail.name} at {pos}, yaw {yaw:0} deg, scale {panelScale}");
+        Debug.Log($"[ScanPanel] {rail.name} at {rail.position}, yaw {yaw:0} deg, scale {panelScale}");
     }
 
     internal bool TryTogglePlacementLock()
@@ -614,7 +621,7 @@ public class ScanPanel : MonoBehaviour, IScanView
         }
         else
         {
-            // Following the head -> pin both rails at their 45-degree spots again.
+            // Following the head -> pin both rails around the current gaze.
             PlaceRails();
         }
 
@@ -646,7 +653,12 @@ public class ScanPanel : MonoBehaviour, IScanView
             panelScale / (rigScale.y == 0f ? 1f : rigScale.y),
             panelScale / (rigScale.z == 0f ? 1f : rigScale.z));
 
-        Debug.Log($"[ScanPanel] attached to {cam.name}, local pos {localOffset}, " +
+        Vector3 inset = cam.transform.right * FollowingRailHorizontalInset;
+        transform.position -= inset;
+        // The coach is a child of the table and inherits its shift.
+        coach.position += 2f * inset;
+
+        Debug.Log($"[ScanPanel] attached to {cam.name}, local pos {transform.localPosition}, " +
                   $"scale {panelScale}, world pos {transform.position}");
     }
 

@@ -932,8 +932,7 @@ public class CardScanClient : MonoBehaviour
     /// <summary>True only when a new round was accepted. Rejected requests leave the draft intact.</summary>
     public bool TryRescan()
     {
-        // The panel's Scan Discard control owns the discard workflow.
-        return CanRescanCurrent && TryRescan(ActiveTarget);
+        return CanRescanCurrent && TryRescan(view is ScanPanel panel ? panel.RescanTarget : ActiveTarget);
     }
 
     public bool TryRescan(ScanTarget target, bool automaticHand = false)
