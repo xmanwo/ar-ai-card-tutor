@@ -33,6 +33,7 @@ public class CardEntry
     public bool uncertain;
     /// <summary>Independent replies agreeing on the winning face within a completed scan round.</summary>
     public int matchingObservations;
+    public string liveCardId;
     public float[] cardBounds,cardQuad;
     public bool duplicateSuspect;
     public float ownershipConfidence;
@@ -86,7 +87,7 @@ public class CardEntry
     public static CardEntry Snapshot(CardEntry card)=>new CardEntry
     {
         color=card.color,value=card.value,source=card.source,confidence=card.confidence,uncertain=card.uncertain,
-        matchingObservations=card.matchingObservations,bbox=card.bbox==null?null:(float[])card.bbox.Clone(),
+        matchingObservations=card.matchingObservations,liveCardId=card.liveCardId,bbox=card.bbox==null?null:(float[])card.bbox.Clone(),
         cardBounds=card.cardBounds==null?null:(float[])card.cardBounds.Clone(),
         cardQuad=card.cardQuad==null?null:(float[])card.cardQuad.Clone(),
         duplicateSuspect=card.duplicateSuspect,ownershipConfidence=card.ownershipConfidence

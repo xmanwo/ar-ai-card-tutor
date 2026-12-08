@@ -38,7 +38,8 @@ internal sealed class HandScanOverlay:MonoBehaviour
     sealed class CardBox
     {
         public RectTransform Rect;public Frame Frame;public ImageSpaceRectangle.Bounds Bounds;
-        public Vector2 Offset;public bool Matched=true;
+        public ImageSpaceRectangle.Bounds MotionBounds;
+        public Vector2 Offset;public bool Matched=true,MotionMatched;
     }
     readonly List<CardBox> cards=new List<CardBox>();
     Canvas hud;
@@ -65,7 +66,7 @@ internal sealed class HandScanOverlay:MonoBehaviour
     internal void ShowFrame(Frame frame,IReadOnlyList<CardEntry> result,DisplayImageMotion.Image image)
     {
         // Commit crop and indices atomically, after the matching response has arrived.
-        if(frame.Id<=lastReply || Time.unscaledTime-frame.CapturedAt>1.5f)return;
+        if(frame.Id<=lastReply || Time.unscaledTime-frame.CapturedAt>(drawRegion?1.5f:3f))return;
         reference=image;regionOffset=default;displayDepth=frame.Depth;lastImageTime=-1;offsetsX.Clear();offsetsY.Clear();
         ShowRegion(frame);ShowCorners(frame,result);nextMotionAt=0;
     }
@@ -81,14 +82,18 @@ internal sealed class HandScanOverlay:MonoBehaviour
     internal void ShowCorners(Frame frame,IReadOnlyList<CardEntry> result)
     {
         if(frame.Id<=lastReply || !EnsureHud(frame.Eye))return;
-        lastReply=frame.Id;lastCardsAt=frame.CapturedAt;cardCount=0;
+        lastReply=frame.Id;lastCardsAt=drawRegion?frame.CapturedAt:Time.unscaledTime;cardCount=0;
         if(result!=null)foreach(var card in result)
         {
             var box=card?.bbox;
             if(cardCount>=Capacity)break;
             if(box==null || box.Length<4 || !ImageSpaceRectangle.Normalize(box[0],box[1],box[2],box[3],frame.Width,frame.Height,out var bounds))continue;
             if(cardCount==cards.Count)cards.Add(new CardBox{Rect=ImageSpaceRectangle.Create(hud.transform,"CardBox",cardTint,drawRegion?3:5)});
-            var item=cards[cardCount++];item.Frame=frame;item.Bounds=bounds;item.Offset=default;item.Matched=true;item.Rect.gameObject.SetActive(true);
+            var display=bounds;
+            if(!drawRegion && card.cardBounds!=null && card.cardBounds.Length>=4)
+                if(ImageSpaceRectangle.Normalize(card.cardBounds[0],card.cardBounds[1],card.cardBounds[2],card.cardBounds[3],frame.Width,frame.Height,out var body))display=body;
+            var item=cards[cardCount++];item.Frame=frame;item.Bounds=display;item.MotionBounds=bounds;
+            item.Offset=default;item.Matched=true;item.MotionMatched=false;item.Rect.gameObject.SetActive(true);
         }
         for(int i=cardCount;i<cards.Count;i++)cards[i].Rect.gameObject.SetActive(false);
         RefreshCards();
@@ -102,7 +107,7 @@ internal sealed class HandScanOverlay:MonoBehaviour
             // Screen Space - Camera renders to the XR eyes. Screen Space - Overlay is not
             // rendered by URP to XR. Rectangles remain 2D; plane distance only corrects binocular disparity.
             root.transform.SetParent(eye.transform,false);hud=root.GetComponent<Canvas>();
-            hud.renderMode=RenderMode.ScreenSpaceCamera;hud.sortingOrder=20000;hud.pixelPerfect=false;
+            hud.renderMode=RenderMode.ScreenSpaceCamera;hud.sortingOrder=drawRegion?20000:20010;hud.pixelPerfect=false;
             var group=root.GetComponent<CanvasGroup>();group.blocksRaycasts=false;group.interactable=false;
             region=ImageSpaceRectangle.Create(root.transform,"RecognitionCrop",ScanCropOverlay.Focused,3);
         }
@@ -154,10 +159,26 @@ internal sealed class HandScanOverlay:MonoBehaviour
         for(int i=0;i<cardCount;i++)
         {
             var item=cards[i];
-            bool visible=item.Matched && item.Frame.Eye!=null && ToViewport(item.Frame.AtDepth(displayDepth),Shift(item.Bounds,item.Offset),item.Frame.Eye.projectionMatrix,out var mapped);
+            bool visible=false;ImageSpaceRectangle.Bounds mapped=default;
+            if(item.Matched && item.Frame.Eye!=null)
+            {
+                if(!drawRegion && !item.MotionMatched)
+                    visible=ProjectTableFallback(item,out mapped);
+                else visible=ToViewport(item.Frame.AtDepth(displayDepth),Shift(item.Bounds,item.Offset),item.Frame.Eye.projectionMatrix,out mapped);
+            }
             item.Rect.gameObject.SetActive(visible);
-            if(visible){ToViewport(item.Frame.AtDepth(displayDepth),Shift(item.Bounds,item.Offset),item.Frame.Eye.projectionMatrix,out var bounds);ImageSpaceRectangle.Place(item.Rect,bounds);}
+            if(visible)ImageSpaceRectangle.Place(item.Rect,mapped);
         }
+    }
+    bool ProjectTableFallback(CardBox item,out ImageSpaceRectangle.Bounds mapped)
+    {
+        var old=item.Frame;var eye=old.Eye;var b=item.Bounds;mapped=default;
+        var now=new Frame(eye,old.Width,old.Height,old.Crop,old.Cropped,old.Id,Time.unscaledTime,
+            old.Focal,old.Principal,old.OpticalRotation,old.Calibrated,old.LensPosition,displayDepth);
+        var pixels=new[]{b.Left*old.Width,(1-b.Top)*old.Height,b.Right*old.Width,(1-b.Bottom)*old.Height};
+        var predicted=LiveTableTracker.Reproject(pixels,old,now,displayDepth);
+        return ImageSpaceRectangle.Normalize(predicted[0],predicted[1],predicted[2],predicted[3],old.Width,old.Height,out var normalized) &&
+            ToViewport(now,normalized,eye.projectionMatrix,out mapped);
     }
     static ImageSpaceRectangle.Bounds Shift(ImageSpaceRectangle.Bounds box,Vector2 offset)=>
         new ImageSpaceRectangle.Bounds(box.Left+offset.x,box.Bottom+offset.y,box.Right+offset.x,box.Top+offset.y);
@@ -187,8 +208,10 @@ internal sealed class HandScanOverlay:MonoBehaviour
         for(int i=0;i<cardCount;i++)
         {
             var item=cards[i];
-            item.Matched=DisplayImageMotion.Follow(reference,motionImage,item.Bounds,item.Offset,out var offset);
-            if(!item.Matched)continue;
+            // Track the printed index, whose texture is much stronger than a plain card centre.
+            item.MotionMatched=DisplayImageMotion.Follow(reference,motionImage,item.MotionBounds,item.Offset,out var offset);
+            item.Matched=item.MotionMatched || !drawRegion;
+            if(!item.MotionMatched)continue;
             item.Offset=offset;offsetsX.Add(offset.x);offsetsY.Add(offset.y);
         }
         if(offsetsX.Count>0)
@@ -202,7 +225,7 @@ internal sealed class HandScanOverlay:MonoBehaviour
         hud.planeDistance=Mathf.Max(hud.worldCamera.nearClipPlane+.05f,displayDepth);
         FollowImage();RefreshRegion();RefreshCards();
         if(Time.unscaledTime-lastRegionAt>1.5f || reference!=null && offsetsX.Count==0 && lastImageTime>=0)region.gameObject.SetActive(false);
-        if(Time.unscaledTime-lastCardsAt>1.5f)for(int i=0;i<cardCount;i++)cards[i].Rect.gameObject.SetActive(false);
+        if(Time.unscaledTime-lastCardsAt>(drawRegion?1.5f:2f))for(int i=0;i<cardCount;i++)cards[i].Rect.gameObject.SetActive(false);
     }
     static bool Finite(float value)=>!float.IsNaN(value)&&!float.IsInfinity(value);
     internal void Hide()

@@ -242,7 +242,7 @@ public class HandRoiProvider : MonoBehaviour
         return candidates[hand];
     }
 
-    public void RecordResult(IReadOnlyList<CardEntry> cards)
+    public void RecordResult(IReadOnlyList<CardEntry> cards,bool allowEmptyLiveHand=false)
     {
         int[] counts = new int[2];
         var boxes = new List<HandCardFocus.Box>();
@@ -270,7 +270,9 @@ public class HandRoiProvider : MonoBehaviour
         }
         if (mode == HoldingHandMode.Auto) selector.Observe(LastHand, counts[0], counts[1]);
         emptyCrops = LastCropped && (cards == null || cards.Count == 0) ? emptyCrops + 1 : 0;
-        if (emptyCrops >= 2)
+        // The last card leaving a still-tracked hand is valid evidence, not a crop failure.
+        // Keep the calibrated green region long enough for both complete absence rounds.
+        if (emptyCrops >= 2 && !(Live && allowEmptyLiveHand))
         {
             if (LastHand >= 0) focus[LastHand].Valid = false;
             recoveryFrames = 2; emptyCrops = 0;

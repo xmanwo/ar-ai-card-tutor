@@ -17,7 +17,7 @@ public static class LiveSceneZones
             float x=(b[0]+b[2])*.5f,y=(b[1]+b[3])*.5f;
             if(crop.Contains(x,y))result.Add(card);
         }
-        return UniqueBodies(result);
+        return LiveDrawGeometry.UniqueFrameCorners(UniqueBodies(result));
     }
     public static float Overlap(float[] a,float[] b)
     {

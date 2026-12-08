@@ -38,6 +38,8 @@ public class ScanPanel : MonoBehaviour, IScanView
     public TMP_Text wildColorText;
 
     string pendingWildColor;
+    string pendingLiveWildColor,liveWildToken;
+    string SelectedWildColor => client!=null && client.LiveTracking ? pendingLiveWildColor : pendingWildColor;
     ScanState lastRenderedState = ScanState.Seeking;
     CardHandView cardFaces;
 
@@ -731,6 +733,11 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     void OnConfirm()
     {
+        if(client!=null && client.LiveTracking)
+        {
+            if(client.ConfirmLiveWildColour(pendingLiveWildColor)){pendingLiveWildColor=null;liveWildToken=null;}
+            return;
+        }
         if (client == null || client.LiveTracking || client.State != ScanState.Reviewing || discardQueued)
             return;
 
@@ -772,7 +779,7 @@ public class ScanPanel : MonoBehaviour, IScanView
             !GameSessionState.IsValidColor(color))
             return;
 
-        pendingWildColor = color;
+        if(client.LiveTracking)pendingLiveWildColor=color;else pendingWildColor = color;
         RefreshWildColorControls(client.State, client.Cards);
         RefreshConfirmButton(client.State, client.Cards);
         if (statusText != null)
@@ -781,6 +788,7 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     bool NeedsWildColor(ScanState state, IReadOnlyList<CardEntry> cards)
     {
+        if(client!=null && client.LiveTracking)return client.LiveSession!=null && client.LiveSession.NeedsLiveWildColour;
         return (client == null || !client.LiveTracking) && state == ScanState.Reviewing && ActiveTarget == ScanTarget.Discard &&
             cards != null && cards.Count == 1 && GameSessionState.IsWild(cards[0]);
     }
@@ -796,7 +804,10 @@ public class ScanPanel : MonoBehaviour, IScanView
             return;
 
         bool needsColour = NeedsWildColor(state, cards);
-        bool colourChosen = !needsColour || !string.IsNullOrEmpty(pendingWildColor);
+        bool colourChosen = !needsColour || !string.IsNullOrEmpty(SelectedWildColor);
+
+        if(client!=null && client.LiveTracking)
+        {confirmButton.interactable=needsColour && colourChosen;return;}
 
         confirmButton.interactable =
             (client == null || !client.LiveTracking) && !discardQueued &&
@@ -815,14 +826,19 @@ public class ScanPanel : MonoBehaviour, IScanView
             listText.enabled = !show;
 
         if (wildColorText != null)
-            wildColorText.text = string.IsNullOrEmpty(pendingWildColor)
-                ? "Choose colour" : $"Selected: {pendingWildColor}";
+            wildColorText.text = string.IsNullOrEmpty(SelectedWildColor)
+                ? "Choose colour" : $"Selected: {SelectedWildColor}";
     }
 
     public void Render(ScanState state, Texture2D frame, IReadOnlyList<CardEntry> cards, string message)
     {
         // Clear a pending colour on every new round, including controller/HUD rescans.
         bool live = client != null && client.LiveTracking;
+        if(live)
+        {
+            string token=client.LiveSession.LiveWildColourToken;
+            if(token!=liveWildToken){liveWildToken=token;pendingLiveWildColor=null;}
+        }
         if (!live && state == ScanState.Scanning && lastRenderedState != ScanState.Scanning)
         {
             pendingWildColor = null;

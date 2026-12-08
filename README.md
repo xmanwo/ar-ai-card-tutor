@@ -68,42 +68,20 @@ separately. A Wild discard also needs its active colour selected.
   remain optional overrides. Missing tracking, empty crops and tracking jumps recover
   through full-frame recognition.
 - The default Scan Hand / Confirm path uses the five-second timer and freeze control.
-- Select **Start Live** to reuse Scan Hand continuously. Each face needs at least five
-  agreeing recognition replies; the winning label uses its best-confidence observation.
-  Live retains its own verified hand and discard, separately from manual Scan/Confirm.
-  Starting Live reads a snapshot of the manually confirmed top card; Live plays/draws
-  never overwrite the manual hand, review draft, photo or saved discard. Stop Live
-  restores the manual view, and resuming Live retains its separate inventory.
-- Five agreeing replies establish a Live face; a new draw also needs three matching
-  completed scans plus duplicate-corner geometry checks. Already verified
-  cards do not have to repeat enrollment every round. Completed scans compare presence
-  against the retained inventory. Unrelated extra tracks cannot restart the round's
-  stability timer or inflate its retained-card count.
-- Two or more missing retained cards or an unstable round leave the Live hand unchanged.
-  One legal card missing in two consecutive completed scans moves from the Live hand to
-  its discard, even if unrelated extra detections appear. Those extra detections do not
-  simultaneously become draws. A recovered card, network error or broad occlusion resets
-  this missing-card streak. This policy relies on repeated absence and rules without a
-  movement path or a blue play zone.
-- A single verified addition counts as a normal draw only when all old retained cards remain
-  present and the old hand has no legal play against the confirmed top card. New draws receive a blue border; playable
-  Live cards receive a thick green border. A newly drawn playable card shows a blue outer
-  edge and a green inner edge. The latest draw marker remains until the next accepted
-  draw/play; switching modes does not clear the separate Live record.
-- Live recognizes hand cards only inside the green crop and checks the same frame outside
-  it for the discard. A purple box marks that table candidate; five agreeing camera replies
-  update the top. Ambiguous outside cards keep the previous confirmed top. Same-kind +2/+4
-  stacking uses the RuleSet switches; draw counts are conditional advice, never inferred turns.
-  Same-face stacks require explicit confirmation; repeated static frames do not add penalties.
-  See [Live delivery notes](docs/live_delivery_20261203.md) for the offline dependency package
-  and the current incomplete validation status.
-- A played Wild moves to the Live discard, then waits for its active colour. **Scan
-  Discard** exits Live and uses the existing scan/colour/Confirm controls. Reopening
-  Live reads that newly confirmed table snapshot while retaining its own hand.
-- **Tools → AR AI Card Tutor → Check Live hand stability and isolation** runs offline
-  Unity checks of voting, retained cards, occlusions, duplicate faces, legal/illegal
-  disappearances, draws, actual card borders and mode switching without camera/server/API
-  requests. These checks do not replace a Build And Run and Quest test.
+- **Start Live** shows the first valid outside-discard reading immediately.
+  Three consecutive valid replies confirm each hand appearance or disappearance;
+  provisional new cards are withheld. Five agreeing discard readings confirm
+  the rule basis and start a user turn, including initial recognition and the user's own
+  newly played table card. The experiment keeps only one table card visible.
+- One legal card must be missing, with no simultaneous addition/replacement, for three
+  consecutive valid replies before a play is recorded. Broad occlusion keeps the verified hand.
+  The user's latest three plays are rendered as overlapping card faces; external table
+  changes never enter that history. Newly seen cards appear only after three consecutive matching replies.
+- Wilds use the existing colour wheel and Confirm button inside Live. A held Wild leaving the hand does not open the wheel;
+  a table Wild asks immediately when recognized. **Clear Live** resets its hand,
+  table, play history, evidence and turn. Manual Scan/Confirm remains independent.
+- See [current Live flow](docs/live_flow_20261208.md) for admission, turn and colour details.
+  Build And Run and Quest validation remain manual.
 - Recognition rectangles use the same normalized 2D image bounds as the original photo
   overlay, rendered through a transparent camera canvas for XR. There are no spatial
   card objects, wrist-rotation anchors or LineRenderers. Both the green crop and all

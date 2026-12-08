@@ -14,6 +14,10 @@ internal sealed class LiveTableTracker
     float[] anchor;
     HandScanOverlay.Frame previous;
     float depth=.9f;
+    internal void Reset()
+    {lastFrame=-1;key=null;anchor=null;previous=default;depth=.9f;Votes=Missing=0;Candidate=null;Ambiguous=false;}
+    internal void RestartVerification()
+    {key=null;Votes=Missing=0;Candidate=null;Ambiguous=false;}
     static Vector2 Centre(float[] b)=>new Vector2((b[0]+b[2])*.5f,(b[1]+b[3])*.5f);
     static float Size(float[] b)=>Mathf.Max(b[2]-b[0],b[3]-b[1]);
     static float[] Body(CardEntry card)=>card.cardBounds!=null && card.cardBounds.Length>=4 ? card.cardBounds : card.bbox;

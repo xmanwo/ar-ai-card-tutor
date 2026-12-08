@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 
-/// <summary>Three independently completed hand scans, after five matching replies per new face.</summary>
+/// <summary>Geometry checks and optional repeated rounds for frame-qualified new cards.</summary>
 public sealed class LiveDrawVerifier
 {
     public const int RequiredRounds=3;
+    readonly int requiredRounds;
+    public LiveDrawVerifier(int rounds=RequiredRounds){requiredRounds=Math.Max(1,rounds);}
     public int Rounds { get; private set; }
     string signature;
     List<CardEntry> best;
@@ -21,7 +23,7 @@ public sealed class LiveDrawVerifier
         {Reset();signature=next;best=added.ConvertAll(CardEntry.Snapshot);}
         else for(int i=0;i<added.Count;i++)if(added[i].confidence>best[i].confidence)best[i]=CardEntry.Snapshot(added[i]);
         Rounds++;
-        if(Rounds<RequiredRounds)return false;
+        if(Rounds<requiredRounds)return false;
         confirmed=best;Reset();return true;
     }
 }

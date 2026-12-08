@@ -241,7 +241,7 @@ public class AiTutorClient : MonoBehaviour
             active_color = activeColor, wild_draw_four_needs_no_active_colour = drawFourRule,
             uno_alert = advice.UnoAlert,
             suggested_draw_count=session.IsLiveSession ? session.LiveRules.SuggestedDraw(session.Hand,session.Discard,session.ActiveColor,service.ruleSet) : advice.LegalCount>0?0:1,
-            advisory_only=session.IsLiveSession
+            advisory_only=session.IsLiveSession && !session.LiveUserTurn
         };
         CancelHealthCheck();
         Answer = string.Empty;

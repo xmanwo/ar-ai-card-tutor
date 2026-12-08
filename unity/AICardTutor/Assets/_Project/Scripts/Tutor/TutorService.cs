@@ -78,9 +78,11 @@ public class TutorService : MonoBehaviour
         }
         if (session.WaitingForWildDiscard)
         {
-            Publish(TutorAdvice.Message("scan.confirmWildDiscard"));
+            Publish(TutorAdvice.Message(session.IsLiveSession?"scan.liveChooseColour":"scan.confirmWildDiscard"));
             return;
         }
+        if(session.IsLiveSession && !session.LiveUserTurn)
+        {Publish(TutorAdvice.Message("scan.liveWaitTurn"));return;}
 
         legalBuffer.Clear();
         legalLines.Clear();
