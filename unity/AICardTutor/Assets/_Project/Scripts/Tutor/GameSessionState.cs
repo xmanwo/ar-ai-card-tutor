@@ -56,7 +56,22 @@ public class GameSessionState : MonoBehaviour
     readonly LiveDrawVerifier drawVerifier=new LiveDrawVerifier(1);
     bool liveUnresolvedWild;
     RuleSet liveSettings;
-    CardEntry pendingSceneTop;
+    sealed class TablePlayEvidence
+    {
+        public string Key;
+        public float Started,ConfirmedAt;
+        public bool Consumed;
+        public int VisibleReplies;
+        public readonly List<ConfirmedCard> Matching=new List<ConfirmedCard>();
+        public readonly HashSet<string> LegalIds=new HashSet<string>();
+    }
+    TablePlayEvidence stagedTablePlay;
+    readonly List<TablePlayEvidence> tablePlays=new List<TablePlayEvidence>();
+    readonly Dictionary<string,int> liveAbsentReplies=new Dictionary<string,int>();
+    readonly Dictionary<string,int> liveAbsenceEpoch=new Dictionary<string,int>();
+    int liveRuleEpoch;
+    readonly Dictionary<string,float> livePlayedTimes=new Dictionary<string,float>();
+    public bool AwaitingLiveTableVerification=>awaitingOwnTableVerification;
     public string LiveNoticeKey { get; private set; } = "scan.liveRecognising";
     public string LiveDecisionDetail { get; private set; }
     readonly HashSet<string> recentlyDrawn = new HashSet<string>();
@@ -94,15 +109,16 @@ public class GameSessionState : MonoBehaviour
         BreakLiveVerification();
         if(!HasHand)recentlyDrawn.Clear();
     }
-    internal void BreakLiveVerification(){BreakHandScanStreak();drawVerifier.Reset();}
+    void BreakLiveRuleVerification(){BreakHandScanStreak();drawVerifier.Reset();}
+    internal void BreakLiveVerification(){BreakLiveRuleVerification();liveAbsentReplies.Clear();}
     internal void ConfigureLiveRules(RuleSet settings){liveSettings=settings;IsLiveSession=true;}
     internal void ResetLiveRecognition()
     {
         Hand=Array.AsReadOnly(new ConfirmedCard[0]);HasHand=false;Discard=LastPlayed=null;ActiveColor=null;
         LiveTopPreview=null;livePreviewColor=liveConfirmedTableKey=ignoredPreviousTopKey=null;
-        wildAwaitingDiscard=null;liveUnresolvedWild=false;pendingSceneTop=null;LiveUserTurn=false;
+        wildAwaitingDiscard=null;liveUnresolvedWild=false;stagedTablePlay=null;LiveUserTurn=false;
         awaitingOwnTableVerification=false;
-        livePlayed.Clear();recentlyDrawn.Clear();LiveRules.Settle();BreakLiveVerification();LiveNoticeKey="scan.liveSearching";
+        livePlayed.Clear();livePlayedTimes.Clear();tablePlays.Clear();liveAbsenceEpoch.Clear();recentlyDrawn.Clear();LiveRules.Settle();BreakLiveVerification();LiveNoticeKey="scan.liveSearching";
     }
     internal void PreviewLiveTop(CardEntry card)
     {
@@ -112,6 +128,7 @@ public class GameSessionState : MonoBehaviour
         if(LastPlayed==Discard && Discard!=null && key==UnoCardKey.For(Discard.color,Discard.value) && card.matchingObservations>=3)
             ignoredPreviousTopKey=null;
         bool same=LiveTopPreview!=null && SameFace(card.color,card.value,LiveTopPreview.color,LiveTopPreview.value);
+        if(!same)stagedTablePlay=CaptureTablePlay(card);
         if(!same)livePreviewColor=Discard!=null && SameFace(card.color,card.value,Discard.color,Discard.value) ? ActiveColor : null;
         LiveTopPreview=CardEntry.Snapshot(card);
     }
@@ -119,7 +136,7 @@ public class GameSessionState : MonoBehaviour
     {
         if(!IsValidColor(colour) || !NeedsLiveWildColour)return false;
         if(wildAwaitingDiscard!=null)
-        {ActiveColor=colour;wildAwaitingDiscard=null;liveUnresolvedWild=false;livePreviewColor=colour;}
+        {ActiveColor=colour;wildAwaitingDiscard=null;liveUnresolvedWild=false;livePreviewColor=colour;LiveUserTurn=true;}
         else if(LiveTopPreview!=null && IsWild(LiveTopPreview))
         {
             livePreviewColor=colour;
@@ -127,7 +144,7 @@ public class GameSessionState : MonoBehaviour
             {ActiveColor=colour;liveUnresolvedWild=false;}
         }
         else{ActiveColor=colour;liveUnresolvedWild=false;}
-        BreakLiveVerification();return true;
+        BreakLiveRuleVerification();return true;
     }
     internal bool ConfirmLiveSameStack()
     {
@@ -148,8 +165,8 @@ public class GameSessionState : MonoBehaviour
         Discard=confirmsPlayedWild ? wildAwaitingDiscard : top;
         IsLiveSession=true;
         if(changed)LiveRules.ObserveNewTop(Discard,liveSettings);
-        ActiveColor=source.ActiveColor;wildAwaitingDiscard=null;liveUnresolvedWild=false;pendingSceneTop=null;BreakLiveVerification();
-        if(changed){LiveTopPreview=null;livePreviewColor=null;LiveUserTurn=false;liveConfirmedTableKey=null;}
+        ActiveColor=source.ActiveColor;wildAwaitingDiscard=null;liveUnresolvedWild=false;stagedTablePlay=null;BreakLiveVerification();
+        if(changed){liveRuleEpoch++;tablePlays.Clear();LiveTopPreview=null;livePreviewColor=null;LiveUserTurn=false;liveConfirmedTableKey=null;}
     }
 
     public static bool SameFace(string aColor,string aValue,string bColor,string bValue)=>
@@ -166,26 +183,123 @@ public class GameSessionState : MonoBehaviour
             // Every verified table change, including our own play, starts a user turn.
             if(liveConfirmedTableKey==key && !awaitingOwnTableVerification)return false;
             liveConfirmedTableKey=key;awaitingOwnTableVerification=false;
-            LiveUserTurn=true;BreakLiveVerification();return true;
+            LiveUserTurn=true;BreakLiveRuleVerification();return true;
         }
-        // A newly visible table card that just left this hand is confirmed through the
-        // established two-round play path, using the previous top as its rule basis.
-        bool held=false;
-        foreach(var old in Hand)held|=SameFace(old.color,old.value,card.color,card.value);
-        if(held){pendingSceneTop=CardEntry.Snapshot(card);LiveNoticeKey="scan.livePlayPending";return false;}
+        // Freeze legality BEFORE advancing the table. A later hand reply must not test
+        // this card against itself, or against an even newer table card.
+        if(liveConfirmedTableKey!=key)
+        {
+            var evidence=stagedTablePlay!=null && stagedTablePlay.Key==key && Time.unscaledTime-stagedTablePlay.Started<12f
+                ? stagedTablePlay : CaptureTablePlay(card);
+            if(evidence!=null && evidence.Matching.Count>0)
+            {
+                evidence.ConfirmedAt=Time.unscaledTime;tablePlays.Add(evidence);
+                if(tablePlays.Count>8)tablePlays.RemoveAt(0);
+            }
+        }
         CommitLiveTop(card);return true;
     }
     void CommitLiveTop(CardEntry card)
     {
-        pendingSceneTop=null;
+        stagedTablePlay=null;ignoredPreviousTopKey=null;
         Discard=new ConfirmedCard(card);IsLiveSession=true;
+        liveRuleEpoch++;
         awaitingOwnTableVerification=false;
         LiveUserTurn=true;liveConfirmedTableKey=UnoCardKey.For(card.color,card.value);
         LiveRules.ObserveNewTop(Discard,liveSettings);
         bool wild=CardFaces.IsWild(CardFaces.ParseValue(card.value));
         ActiveColor=wild ? (LiveTopPreview!=null && SameFace(card.color,card.value,LiveTopPreview.color,LiveTopPreview.value) ? livePreviewColor : null) : card.color;
         wildAwaitingDiscard=null;liveUnresolvedWild=wild && !IsValidColor(ActiveColor);
-        BreakLiveVerification();
+        // A table update resets rule-dependent voting, but not physical hand-absence evidence.
+        BreakLiveRuleVerification();
+    }
+
+    TablePlayEvidence CaptureTablePlay(CardEntry top)
+    {
+        if(!HasHand || Discard==null || !IsValidColor(ActiveColor) || SameFace(top.color,top.value,Discard.color,Discard.value))return null;
+        var result=new TablePlayEvidence{Key=UnoCardKey.For(top.color,top.value),Started=Time.unscaledTime};
+        var engine=new LiveRuleEngine(liveSettings,LiveRules);
+        foreach(var held in Hand)
+            if(SameFace(held.color,held.value,top.color,top.value))
+            {result.Matching.Add(held);if(engine.Check(held,Hand,Discard,ActiveColor).Legal)result.LegalIds.Add(held.id);}
+        return result;
+    }
+
+    bool HasHeldCard(ConfirmedCard card)
+    {foreach(var held in Hand)if(held.id==card.id)return true;return false;}
+
+    void RecordLivePlay(ConfirmedCard card,float at)
+    {
+        livePlayedTimes[card.id]=at;livePlayed.Add(card);
+        livePlayed.Sort((a,b)=>livePlayedTimes[a.id].CompareTo(livePlayedTimes[b.id]));
+        while(livePlayed.Count>3){livePlayedTimes.Remove(livePlayed[0].id);livePlayed.RemoveAt(0);}
+        LastPlayed=livePlayed[livePlayed.Count-1];
+    }
+
+    bool ReconcileTablePlays(List<ConfirmedCard> missing)
+    {
+        foreach(var held in Hand)
+        {
+            liveAbsentReplies.TryGetValue(held.id,out int count);
+            if(missing.Contains(held))
+            {
+                if(!liveAbsenceEpoch.ContainsKey(held.id))liveAbsenceEpoch[held.id]=liveRuleEpoch;
+                liveAbsentReplies[held.id]=Math.Min(LiveConfirmationVotes,count+1);
+            }
+            else{liveAbsentReplies[held.id]=0;liveAbsenceEpoch.Remove(held.id);}
+        }
+        bool changed=false;
+        foreach(var evidence in tablePlays)
+        {
+            if(evidence.Consumed)continue;
+            bool allPresent=true;
+            foreach(var held in evidence.Matching)
+                if(HasHeldCard(held) && missing.Contains(held)){allPresent=false;break;}
+            evidence.VisibleReplies=allPresent?evidence.VisibleReplies+1:0;
+            // Same face still in hand after three fresh replies: this was an external copy.
+            if(evidence.VisibleReplies>=LiveConfirmationVotes){evidence.Consumed=true;continue;}
+            if(Time.unscaledTime-evidence.ConfirmedAt>12f && evidence.Key!=liveConfirmedTableKey)continue;
+            foreach(var held in evidence.Matching)
+            {
+                if(!HasHeldCard(held) || !evidence.LegalIds.Contains(held.id) ||
+                    !liveAbsentReplies.TryGetValue(held.id,out int count) || count<LiveConfirmationVotes)continue;
+                RemovePlayedCard(held);RecordLivePlay(held,evidence.Started);
+                // The sensor already advanced the rule state. Never apply +2/+4 twice,
+                // and never replace a newer table top when recovering an older event.
+                if(Discard!=null && SameFace(held.color,held.value,Discard.color,Discard.value))Discard=held;
+                changed=true; // Each held identity needs its own three-reply absence; no event-wide quota.
+            }
+        }
+        foreach(var evidence in tablePlays)
+            if(!evidence.Matching.Exists(HasHeldCard))evidence.Consumed=true;
+        tablePlays.RemoveAll(e=>e.Consumed || Time.unscaledTime-e.ConfirmedAt>12f && e.Key!=liveConfirmedTableKey);
+        if(changed)LiveNoticeKey="scan.livePlayRecovered";
+        return changed;
+    }
+
+    bool TableEvidencePending(ConfirmedCard card)
+    {
+        foreach(var evidence in tablePlays)
+            if(!evidence.Consumed && evidence.Key==liveConfirmedTableKey && evidence.Matching.Exists(c=>c.id==card.id))return true;
+        return false;
+    }
+
+    public bool RealignLiveHand(IReadOnlyList<CardEntry> cards)
+    {
+        if(!IsLiveSession || cards==null)return false;
+        var available=new List<ConfirmedCard>(Hand);var updated=new List<ConfirmedCard>();
+        foreach(var card in cards)
+        {
+            if(card==null || card.uncertain || card.duplicateSuspect || card.matchingObservations<LiveConfirmationVotes || !TryReadFace(card.color,card.value,out var face))return false;
+            int index=available.FindIndex(c=>MatchesFace(c,face));
+            if(index<0)updated.Add(new ConfirmedCard(card));
+            else{updated.Add(available[index]);available.RemoveAt(index);}
+        }
+        Hand=updated.AsReadOnly();HasHand=true;tablePlays.Clear();liveAbsenceEpoch.Clear();stagedTablePlay=null;BreakLiveVerification();
+        ignoredPreviousTopKey=null;awaitingOwnTableVerification=false;liveConfirmedTableKey=null;LiveUserTurn=false;
+        var retainedIds=new HashSet<string>();foreach(var c in Hand)retainedIds.Add(c.id);
+        recentlyDrawn.RemoveWhere(id=>!retainedIds.Contains(id));
+        LiveNoticeKey="scan.liveResynced";return true;
     }
 
     /// <summary>Called only by Live, once per unique valid reply with consecutive face evidence.</summary>
@@ -237,17 +351,17 @@ public class GameSessionState : MonoBehaviour
             HasHand = true;
             return true;
         }
-        if(pendingSceneTop!=null && !missing.Exists(c=>SameFace(c.color,c.value,pendingSceneTop.color,pendingSceneTop.value)))
-            foreach(var visible in cards)
-                if(visible!=null && visible.matchingObservations>=3 && SameFace(visible.color,visible.value,pendingSceneTop.color,pendingSceneTop.value))
-                {CommitLiveTop(pendingSceneTop);break;}
+        // Strong joint evidence is evaluated BEFORE the broad-loss guard. An older
+        // unresolved missing card must not veto an independently observed later play.
+        if(unreadable>0)liveAbsentReplies.Clear();
+        else if(ReconcileTablePlays(missing))return true;
 
         // Guard broad occlusions. Extra detections are independent observations and must
         // not veto the disappearance of exactly one previously verified playable card.
         if (missing.Count >= 2 || unreadable>0 && missing.Count==Hand.Count)
         {
             LiveNoticeKey = missing.Count >= 2 ? "scan.liveOccluded" : "scan.liveVerifying";
-            BreakLiveVerification();return false;
+            BreakLiveRuleVerification();return false;
         }
         if (WaitingForWildDiscard && LiveRules.PendingPenalty==0)
         {
@@ -283,9 +397,13 @@ public class GameSessionState : MonoBehaviour
         // A replacement or an extra corner is not a one-card reduction of the hand.
         if(added.Count!=0 || unreadable!=0 || cards.Count!=Hand.Count-1)
         {LiveNoticeKey="scan.liveVerifying";BreakHandScanStreak();return false;}
-        if(!LiveUserTurn){LiveNoticeKey="scan.liveWaitTurn";BreakHandScanStreak();return false;}
+        // Turn is advisory. Waiting for the camera to confirm our last top must not block a later legal play.
         if(!IsValidColor(ActiveColor)){LiveNoticeKey="scan.confirmWildDiscard";BreakHandScanStreak();return false;}
         var candidate = missing[0];
+        if(!liveAbsenceEpoch.TryGetValue(candidate.id,out int epoch) || epoch!=liveRuleEpoch)
+        {LiveNoticeKey="scan.liveTopConflict";BreakHandScanStreak();return false;}
+        if(TableEvidencePending(candidate))
+        {LiveNoticeKey="scan.liveTopConflict";BreakHandScanStreak();return false;}
         var verdict=engine.Check(candidate,Hand,Discard,ActiveColor);
         if (!verdict.Legal)
         { LiveDecisionDetail+=" blocked="+verdict.Reason;LiveNoticeKey = "scan.liveVerifying";BreakHandScanStreak();return false; }
@@ -299,13 +417,17 @@ public class GameSessionState : MonoBehaviour
         string playedColour=wild && LiveTopPreview!=null && SameFace(candidate.color,candidate.value,LiveTopPreview.color,LiveTopPreview.value)
             ? livePreviewColor : null;
         ignoredPreviousTopKey=SameFace(Discard.color,Discard.value,candidate.color,candidate.value) ? null : UnoCardKey.For(Discard.color,Discard.value);
-        RemovePlayedCard(candidate);Discard = candidate;LiveRules.ObserveNewTop(candidate,rules);pendingSceneTop=null;
+        RemovePlayedCard(candidate);Discard = candidate;LiveRules.ObserveNewTop(candidate,rules);stagedTablePlay=null;
+        liveRuleEpoch++;
         LiveUserTurn=false;awaitingOwnTableVerification=true;
         if(!tableAlreadyVisible){LiveTopPreview=null;livePreviewColor=null;}
         liveUnresolvedWild=false;
-        livePlayed.Add(candidate);if(livePlayed.Count>3)livePlayed.RemoveAt(0);
-        ActiveColor = wild ? playedColour : candidate.color;
-        if (wild && !IsValidColor(ActiveColor))LiveNoticeKey="scan.liveWaitTurn";
+        RecordLivePlay(candidate,Time.unscaledTime);
+        if(wild)
+        {
+            wildAwaitingDiscard=candidate;ActiveColor=null;liveUnresolvedWild=true;LiveNoticeKey="scan.liveChooseColour";
+        }
+        else ActiveColor=candidate.color;
         return true;
     }
 
@@ -315,6 +437,8 @@ public class GameSessionState : MonoBehaviour
         updated.Remove(card);
         Hand = updated.AsReadOnly();
         LastPlayed = card;
+        liveAbsentReplies.Remove(card.id);
+        liveAbsenceEpoch.Remove(card.id);
         BreakHandScanStreak();recentlyDrawn.Clear();drawVerifier.Reset();
         wildAwaitingDiscard = null;
     }

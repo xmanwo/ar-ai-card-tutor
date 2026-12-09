@@ -19,7 +19,9 @@ public static class LiveDrawGeometry
         bool bodies=Box(candidate.cardBounds) && Box(other.cardBounds);
         float overlap=bodies?Overlap(candidate.cardBounds,other.cardBounds):0;
         if(bodies && overlap>.72f)return true;
-        if(UnoCardKey.For(candidate.color,candidate.value)!=UnoCardKey.For(other.color,other.value))return false;
+        bool sixNine=candidate.color==other.color &&
+            (candidate.value=="6" && other.value=="9" || candidate.value=="9" && other.value=="6");
+        if(!sixNine && UnoCardKey.For(candidate.color,candidate.value)!=UnoCardKey.For(other.color,other.value))return false;
         if(!Box(candidate.bbox) || !Box(other.bbox))return false;
         if(Overlap(candidate.bbox,other.bbox)>.6f)return true; // Same printed index detected twice.
         if(bodies && candidate.ownershipConfidence>=.75f && other.ownershipConfidence>=.75f && overlap<.2f)return false;

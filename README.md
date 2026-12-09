@@ -80,6 +80,10 @@ separately. A Wild discard also needs its active colour selected.
 - Wilds use the existing colour wheel and Confirm button inside Live. A held Wild leaving the hand does not open the wheel;
   a table Wild asks immediately when recognized. **Clear Live** resets its hand,
   table, play history, evidence and turn. Manual Scan/Confirm remains independent.
+- Verified table changes can recover a delayed legal hand play after three absence replies,
+  even while unrelated old losses remain unresolved. Legality is frozen before the top changes;
+  one table event consumes at most one held copy and never charges a penalty twice.
+  **Sync hand (N)** aligns a three-reply stable hand while retaining the table and play history.
 - See [current Live flow](docs/live_flow_20261208.md) for admission, turn and colour details.
   Build And Run and Quest validation remain manual.
 - Recognition rectangles use the same normalized 2D image bounds as the original photo

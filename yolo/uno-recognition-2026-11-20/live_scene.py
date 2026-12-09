@@ -3,6 +3,7 @@ import math
 import cv2
 import numpy as np
 import corner_pairing
+import live_digit_orientation
 
 def parse_roi(text,width,height):
     try:
@@ -54,11 +55,16 @@ def annotate_ownership(image,detections):
             if inter/max(1,area+area2-inter)>.72:a['duplicate_suspect']=True
     return result
 
-def outside_detections(detector,model,image,roi,conf,device):
+def correct_digits(image,detections,classifier=None):
+    corrected=live_digit_orientation.correct(image,detections,classifier)
+    return corner_pairing.pair_visible_corners(image,corrected)
+
+def outside_detections(detector,model,image,roi,conf,device,classifier=None):
     masked=outside_image(image,roi)
     detections=detector.detect_multiscale(model,masked,scales=(416,640),conf=conf,device=device)
     # Use the original pixels for card-face ownership. Never accept a symbol or body that
     # intersects the hand zone, including a held card whose other index pokes past its crop.
+    detections=correct_digits(image,detections,classifier)
     detections=annotate_ownership(image,detections)
     return [d for d in detections if not intersects(d['xyxy'],roi,4) and
             (d.get('owner_box') is None or not intersects(d['owner_box'],roi,2))]

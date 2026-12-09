@@ -6,8 +6,17 @@ public static class LiveSceneZones
     public static bool Intersects(float[] box,HandCropGeometry.Crop crop,float margin=0)=>box!=null && box.Length>=4 &&
         Mathf.Min(box[2],crop.X+crop.Width+margin)>Mathf.Max(box[0],crop.X-margin) &&
         Mathf.Min(box[3],crop.Y+crop.Height+margin)>Mathf.Max(box[1],crop.Y-margin);
-    public static bool OutsideHand(CardEntry card,HandCropGeometry.Crop crop)=>card!=null && card.bbox!=null && card.bbox.Length>=4 &&
-        !Intersects(card.bbox,crop,4) && (card.cardBounds==null || !Intersects(card.cardBounds,crop,2));
+    public static bool OutsideHand(CardEntry card,HandCropGeometry.Crop crop)
+    {
+        if(card==null || card.bbox==null || card.bbox.Length<4)return false;
+        // A corner can sit outside the green hand crop while its physical card extends
+        // inside it. When no reliable owner quad exists, reserve about one card-corner
+        // radius around the glyph so a held +4 cannot masquerade as the table top.
+        float glyph=Mathf.Max(card.bbox[2]-card.bbox[0],card.bbox[3]-card.bbox[1]);
+        float margin=card.cardBounds!=null && card.cardBounds.Length>=4 && card.ownershipConfidence>=.55f ? 2f : Mathf.Max(4f,glyph*2.5f);
+        return !Intersects(card.bbox,crop,margin) &&
+            (card.cardBounds==null || !Intersects(card.cardBounds,crop,2));
+    }
     public static List<CardEntry> HandOnly(IReadOnlyList<CardEntry> cards,HandCropGeometry.Crop crop)
     {
         var result=new List<CardEntry>();if(cards==null)return result;

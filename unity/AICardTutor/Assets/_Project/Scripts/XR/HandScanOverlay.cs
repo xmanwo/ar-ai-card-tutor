@@ -87,12 +87,12 @@ internal sealed class HandScanOverlay:MonoBehaviour
         {
             var box=card?.bbox;
             if(cardCount>=Capacity)break;
-            if(box==null || box.Length<4 || !ImageSpaceRectangle.Normalize(box[0],box[1],box[2],box[3],frame.Width,frame.Height,out var bounds))continue;
+            if(box==null || box.Length<4 || (!drawRegion && !LiveSceneZones.OutsideHand(card,frame.Crop)) ||
+                !ImageSpaceRectangle.Normalize(box[0],box[1],box[2],box[3],frame.Width,frame.Height,out var bounds))continue;
             if(cardCount==cards.Count)cards.Add(new CardBox{Rect=ImageSpaceRectangle.Create(hud.transform,"CardBox",cardTint,drawRegion?3:5)});
-            var display=bounds;
-            if(!drawRegion && card.cardBounds!=null && card.cardBounds.Length>=4)
-                if(ImageSpaceRectangle.Normalize(card.cardBounds[0],card.cardBounds[1],card.cardBounds[2],card.cardBounds[3],frame.Width,frame.Height,out var body))display=body;
-            var item=cards[cardCount++];item.Frame=frame;item.Bounds=display;item.MotionBounds=bounds;
+            // Table mode anchors the purple overlay to the detected printed corner glyph.
+            // Whole-card bounds are association evidence only and are too unstable to draw.
+            var item=cards[cardCount++];item.Frame=frame;item.Bounds=bounds;item.MotionBounds=bounds;
             item.Offset=default;item.Matched=true;item.MotionMatched=false;item.Rect.gameObject.SetActive(true);
         }
         for(int i=cardCount;i<cards.Count;i++)cards[i].Rect.gameObject.SetActive(false);
@@ -185,6 +185,9 @@ internal sealed class HandScanOverlay:MonoBehaviour
 
     void FollowImage()
     {
+        // The purple table marker is anchored to the last detected corner glyph and
+        // reprojected from camera pose. Image correlation can drift onto card artwork.
+        if(!drawRegion)return;
         if(reference==null || cameraManager==null || cardCount==0 || Time.unscaledTime<nextMotionAt)return;
         nextMotionAt=Time.unscaledTime+1f/12;
         if(!cameraManager.TryAcquireLatestCpuImage(out var image))return;
@@ -225,7 +228,10 @@ internal sealed class HandScanOverlay:MonoBehaviour
         hud.planeDistance=Mathf.Max(hud.worldCamera.nearClipPlane+.05f,displayDepth);
         FollowImage();RefreshRegion();RefreshCards();
         if(Time.unscaledTime-lastRegionAt>1.5f || reference!=null && offsetsX.Count==0 && lastImageTime>=0)region.gameObject.SetActive(false);
-        if(Time.unscaledTime-lastCardsAt>(drawRegion?1.5f:2f))for(int i=0;i<cardCount;i++)cards[i].Rect.gameObject.SetActive(false);
+        // Keep the table marker visible through missed/filtered replies so the user
+        // can see the last place being inspected. Hide() still clears it when Live stops.
+        if(drawRegion && Time.unscaledTime-lastCardsAt>1.5f)
+            for(int i=0;i<cardCount;i++)cards[i].Rect.gameObject.SetActive(false);
     }
     static bool Finite(float value)=>!float.IsNaN(value)&&!float.IsInfinity(value);
     internal void Hide()

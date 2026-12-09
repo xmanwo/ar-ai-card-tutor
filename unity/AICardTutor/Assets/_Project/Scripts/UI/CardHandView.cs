@@ -12,6 +12,8 @@ public class CardHandView : MonoBehaviour
     RectTransform root, handRow, discardSlot, photoRoot,playedRow;
     TMP_Text playedLabel,clearLiveLabel;
     Button clearLive;
+    Button syncLive;
+    TMP_Text syncLiveLabel;
     GameObject unoPill;
     TMP_Text handTitle, discardTitle, emptyHand;
     TMP_Text tableLabel, discardLabel, discardMeta;
@@ -107,6 +109,10 @@ public class CardHandView : MonoBehaviour
         clearLiveLabel=Text(clearLive.transform,"Label",new Vector2(126,28),Vector2.zero,14);
         clearLiveLabel.alignment=TextAlignmentOptions.Center;
         clearLive.onClick.AddListener(()=>owner.client?.ResetLiveRecognition());
+        syncLive=SmallButton("SyncLiveHand",new Vector2(116,30),new Vector2(-100,344));
+        syncLiveLabel=Text(syncLive.transform,"Label",new Vector2(112,28),Vector2.zero,13);
+        syncLiveLabel.alignment=TextAlignmentOptions.Center;
+        syncLive.onClick.AddListener(()=>owner.client?.SyncLiveHand());
         playedRow=NewRect("LivePlayedRow",root,new Vector2(230,108),new Vector2(75,246));
         playedLabel=Text(root,"LivePlayedLabel",new Vector2(270,22),new Vector2(75,312),13);
         liveRuleText=Text(root,"LiveRuleAdvice",new Vector2(280,60),new Vector2(95,169),12);
@@ -337,6 +343,11 @@ public class CardHandView : MonoBehaviour
     {
         liveRuleText.gameObject.SetActive(live);sameStack.gameObject.SetActive(live);settlePenalty.gameObject.SetActive(live);
         clearLive.gameObject.SetActive(live);clearLiveLabel.text=Local("Clear Live","清空识别");
+        syncLive.gameObject.SetActive(live);syncLiveLabel.text=live && owner.client.CanSyncLiveHand
+            ? Local($"Sync hand ({owner.client.LiveSyncCardCount})",$"同步手牌({owner.client.LiveSyncCardCount})") : Local("Sync hand","同步手牌");
+        syncLive.interactable=live && owner.client.CanSyncLiveHand;
+        tableLabel.rectTransform.anchoredPosition=live?new Vector2(-210,344):new Vector2(-235,344);
+        tableLabel.rectTransform.sizeDelta=live?new Vector2(100,20):new Vector2(200,20);
         unoPill.GetComponent<RectTransform>().anchoredPosition=live?new Vector2(-170,312):new Vector2(175,344);
         if(!live)return;
         liveRuleText.rectTransform.anchoredPosition=new Vector2(75,153);
@@ -360,7 +371,12 @@ public class CardHandView : MonoBehaviour
 
     void RefreshPlayedCards(bool live)
     {
-        playedRow.gameObject.SetActive(live);playedLabel.gameObject.SetActive(live);Clear(playedRow);
+        playedRow.gameObject.SetActive(live);
+        // ScanPanel.statusText is anchored at y=312. The Live played heading used the
+        // same anchor and collided with the current Live status in the headset view.
+        // Keep the played cards (and the empty-state message) visible, but remove the
+        // redundant heading while Live is active.
+        playedLabel.gameObject.SetActive(false);Clear(playedRow);
         if(!live)return;
         var cards=owner.DisplaySession.LivePlayed;
         playedLabel.text=Local("YOUR PLAYS · LAST 3","你的出牌 · 最近三张");

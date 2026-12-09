@@ -4,7 +4,7 @@ using UnityEngine;
 /// <summary>One table location, five unique camera replies, no turn inference or spatial anchors.</summary>
 internal sealed class LiveTableTracker
 {
-    internal const int RequiredVotes=5;
+    internal const int RequiredVotes=3;
     internal int Votes { get; private set; }
     internal int Missing { get; private set; }
     internal CardEntry Candidate { get; private set; }
@@ -20,7 +20,7 @@ internal sealed class LiveTableTracker
     {key=null;Votes=Missing=0;Candidate=null;Ambiguous=false;}
     static Vector2 Centre(float[] b)=>new Vector2((b[0]+b[2])*.5f,(b[1]+b[3])*.5f);
     static float Size(float[] b)=>Mathf.Max(b[2]-b[0],b[3]-b[1]);
-    static float[] Body(CardEntry card)=>card.cardBounds!=null && card.cardBounds.Length>=4 ? card.cardBounds : card.bbox;
+    static float[] Body(CardEntry card)=>card?.bbox; // Anchor by the printed corner, never the estimated whole-card body.
     internal CardEntry Observe(HandScanOverlay.Frame frame,IReadOnlyList<CardEntry> outside,ConfirmedCard seed)
     {
         if(frame.Id<=lastFrame)return Candidate;
@@ -55,7 +55,7 @@ internal sealed class LiveTableTracker
         Votes=next==key ? Votes+1 : 1;key=next;Missing=0;
         float confidence=Candidate!=null && next==UnoCardKey.For(Candidate.color,Candidate.value) ? Mathf.Max(Candidate.confidence,chosen.confidence) : chosen.confidence;
         Candidate=CardEntry.Snapshot(chosen);Candidate.confidence=confidence;Candidate.matchingObservations=Votes;
-        anchor=(float[])Body(chosen).Clone();depth=EstimateDepth(frame,chosen);
+        anchor=(float[])chosen.bbox.Clone();depth=EstimateDepth(frame,chosen);
         return Candidate;
     }
     internal float Depth=>depth;

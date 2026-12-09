@@ -31,6 +31,7 @@ if not (YOLO_ROOT / "detect_v2.py").is_file():
 sys.path.insert(0, str(YOLO_ROOT))
 import detect_v2 as detector
 from hand_detector import detect_hand
+import live_digit_orientation
 import live_scene
 
 
@@ -113,6 +114,14 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("The selected model file was not found. Copy the shared weights into models/ or set UNO_MODEL.")
     app.state.device = "0" if torch.cuda.is_available() else "cpu"
     app.state.model = YOLO(str(MODEL_PATH))
+    app.state.digit_model = None
+    digit_path = YOLO_ROOT / "models" / "live_digit_orientation_20261208.pt"
+    if digit_path.is_file():
+        try:
+            app.state.digit_model = live_digit_orientation.load_classifier(digit_path, app.state.device)
+            logger.info("Live 6/9 corner model loaded: %s", digit_path.name)
+        except Exception:
+            logger.exception("Live 6/9 corner model could not load; continuing without it.")
     logger.info("Model loaded once. Device: %s", app.state.device)
     logger.info("Default scales: %s, conf: %s, dedupe: %s",
                 list(DEFAULT_SCALES), DEFAULT_CONF, DEFAULT_DEDUPE)
@@ -263,8 +272,9 @@ def detect_image(
                 )
             table_results=[]
             if scene is not None:
+                results=live_scene.correct_digits(frame,results,getattr(app.state,"digit_model",None))
                 results=live_scene.annotate_ownership(frame,results)
-                table_results=live_scene.outside_detections(detector,model,scene,roi,use_conf,app.state.device)
+                table_results=live_scene.outside_detections(detector,model,scene,roi,use_conf,app.state.device,getattr(app.state,"digit_model",None))
         except Exception as exc:
             logger.exception("Inference failed for frame %s.", x_frame_id)
             raise HTTPException(
