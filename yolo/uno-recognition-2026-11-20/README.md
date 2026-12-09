@@ -21,7 +21,7 @@ cards. Nothing is installed system-wide: everything lives inside this folder.
 | --- | --- |
 | `server.py` | HTTP service (`/health`, `/detect`) / HTTP 服务 |
 | `detect_v2.py` | YOLO inference + corner-figure de-duplication / 推理与角标去重 |
-| `models/best.pt` | Default weights, the ones the demo has been tested with / 默认权重，演示验证过的那份 |
+| `models/best.pt` | Optional baseline weights / 可选基线权重 |
 | `models/best_ft_20261104.pt` | Newer fine-tuned weights, optional / 11-04 微调的新权重，可选 |
 | `setup_windows.bat` | One-time installer / 一次性安装 |
 | `run_server.bat` | Starts the service / 启动服务 |
@@ -71,13 +71,13 @@ headset cannot reach the PC over Wi-Fi (USB is unaffected).
 
 ## 4. Pick the model / 换模型
 
-**EN** — Default is `models/best.pt`, the weights the demo has been tested with.
-To try the newer fine-tuned one, set the variable before starting:
+**EN** — Default is `models/best_hand_candidate_20261121.pt`. Set `UNO_MODEL`
+before starting to use the original baseline:
 
-**中文** — 默认是 `models/best.pt`，演示验证过的那份。想试 11-04 微调的新权重，启动前设变量：
+**中文** — 默认使用 `models/best_hand_candidate_20261121.pt`。如需使用旧基线，启动前设置：
 
 ```bat
-set UNO_MODEL=%~dp0models\best_ft_20261104.pt
+set "UNO_MODEL=%~dp0models\best.pt"
 run_server.bat
 ```
 

@@ -31,6 +31,12 @@ public class CardEntry
     /// or the votes were split between labels. Shown in warning colour so the player can judge.
     /// </summary>
     public bool uncertain;
+    /// <summary>Independent replies agreeing on the winning face within a completed scan round.</summary>
+    public int matchingObservations;
+    public string liveCardId;
+    public float[] cardBounds,cardQuad;
+    public bool duplicateSuspect;
+    public float ownershipConfidence;
 
     public string DisplayName =>
         string.IsNullOrEmpty(color) ? value : $"{color} {value}";
@@ -41,7 +47,9 @@ public class CardEntry
         {
             source = CardSource.Model,
             confidence = detection.confidence,
-            bbox = detection.bbox_xyxy
+            bbox = detection.bbox_xyxy,
+            cardBounds=detection.owner_bbox_xyxy,cardQuad=detection.owner_quad_xy,
+            duplicateSuspect=detection.duplicate_suspect,ownershipConfidence=detection.ownership_confidence
         };
 
         SplitLabel(detection.label, out entry.color, out entry.value);
@@ -75,6 +83,15 @@ public class CardEntry
             confidence = -1f
         };
     }
+
+    public static CardEntry Snapshot(CardEntry card)=>new CardEntry
+    {
+        color=card.color,value=card.value,source=card.source,confidence=card.confidence,uncertain=card.uncertain,
+        matchingObservations=card.matchingObservations,liveCardId=card.liveCardId,bbox=card.bbox==null?null:(float[])card.bbox.Clone(),
+        cardBounds=card.cardBounds==null?null:(float[])card.cardBounds.Clone(),
+        cardQuad=card.cardQuad==null?null:(float[])card.cardQuad.Clone(),
+        duplicateSuspect=card.duplicateSuspect,ownershipConfidence=card.ownershipConfidence
+    };
 
     /// <summary>Splits "Green 3" into colour and value. Unknown shapes fall back to Wild.</summary>
     static void SplitLabel(string label, out string color, out string value)

@@ -49,6 +49,7 @@ import cv2
 import math
 import numpy as np
 from ultralytics import YOLO
+from corner_pairing import pair_visible_corners
 
 MODEL_PATH = Path(os.environ.get("UNO_MODEL", "")) if os.environ.get("UNO_MODEL") \
     else ROOT / "models" / "best.pt"
@@ -89,6 +90,7 @@ CARD_ASPECT_TOL    = 0.18    # 允许 0.465–0.825
 #   代价：同一张牌的两个角标若被判成不同类，会留下两个框（宁可多一个，不要少一张）。
 #   要开回来：设置环境变量 UNO_LOOSE_PAIRING=1。
 LOOSE_PAIRING = os.environ.get("UNO_LOOSE_PAIRING", "0") == "1"
+VISUAL_PAIRING = os.environ.get("UNO_VISUAL_PAIRING", "1") != "0"
 
 PRETTY = {
     "lblue-0": "blue 0", "lblue-1": "blue 1", "lblue-2": "blue 2", "lblue-3": "blue 3",
@@ -154,7 +156,7 @@ def _iou(a, b):
     return inter / ua if ua > 0 else 0.0
 
 
-def dedupe_corners(dets, debug=False):
+def dedupe_corners(dets, debug=False, frame=None):
     """把「一张牌的两个角标」去重成一个结果 —— 只留靠上那个。
 
     第 ① 轮：同一位置的重复框（IoU 高）→ 只留置信度最高的
@@ -185,6 +187,8 @@ def dedupe_corners(dets, debug=False):
     dets = keep
     if len(dets) < 2:
         return dets
+    if frame is not None and VISUAL_PAIRING:
+        return pair_visible_corners(frame,dets,debug=debug)
 
     # ---- ② 对角配对 ----
     n = len(dets)
@@ -252,9 +256,11 @@ def dedupe_corners(dets, debug=False):
 
     cand.sort(key=lambda t: (t[0], t[1]))
     drop = set()
+    paired = set()
     for pri, _, i, j in cand:
-        if i in drop or j in drop:             # 一个框只能配一次
+        if i in paired or j in paired:         # Survivor as well as removed corner can pair only once.
             continue
+        paired.update((i,j))
         ax1, ay1, ax2, ay2 = dets[i]["xyxy"]
         bx1, by1, bx2, by2 = dets[j]["xyxy"]
         acy, bcy = (ay1 + ay2) / 2, (by1 + by2) / 2
@@ -312,7 +318,7 @@ def _boxes_at(model, frame, imgsz, conf, device, iou=None, agnostic=None):
 def detect(model, frame, imgsz, conf, device, dedupe=True, debug=False,
            iou=None, agnostic=None):
     out = _boxes_at(model, frame, imgsz, conf, device, iou=iou, agnostic=agnostic)
-    return dedupe_corners(out, debug=debug) if dedupe else out
+    return dedupe_corners(out, debug=debug,frame=frame) if dedupe else out
 
 
 # ---------------------------------------------------------------- 多尺度并集
@@ -419,7 +425,7 @@ def detect_multiscale(model, frame, scales=DEFAULT_SCALES, conf=0.25, device=Non
 
     merged = merge_contained(merged, debug=debug)
     merged = merge_same_label(merged, debug=debug)
-    return dedupe_corners(merged, debug=debug) if dedupe else merged
+    return dedupe_corners(merged, debug=debug,frame=frame) if dedupe else merged
 
 
 # ---------------------------------------------------------------- 自适应两档
@@ -462,7 +468,7 @@ def detect_adaptive(model, frame, conf=0.25, device=None, dedupe=True, debug=Fal
 
     merged = merge_contained(first + second, debug=debug)
     merged = merge_same_label(merged, debug=debug)
-    return dedupe_corners(merged, debug=debug) if dedupe else merged
+    return dedupe_corners(merged, debug=debug,frame=frame) if dedupe else merged
 
 
 def draw(img, dets, fps=None, paused=False, grid=False, live=None):

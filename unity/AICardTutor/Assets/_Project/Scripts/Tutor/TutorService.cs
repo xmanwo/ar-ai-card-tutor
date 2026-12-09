@@ -76,15 +76,23 @@ public class TutorService : MonoBehaviour
             Publish(TutorAdvice.Message("why.noTopCard"));
             return;
         }
+        if (session.WaitingForWildDiscard)
+        {
+            Publish(TutorAdvice.Message(session.IsLiveSession?"scan.liveChooseColour":"scan.confirmWildDiscard"));
+            return;
+        }
+        if(session.IsLiveSession && !session.LiveUserTurn)
+        {Publish(TutorAdvice.Message("scan.liveWaitTurn"));return;}
 
         legalBuffer.Clear();
         legalLines.Clear();
         blockedLines.Clear();
         var verdicts = new PlayCheck[session.Hand.Count];
+        IRuleEngine currentRules=session.IsLiveSession ? new LiveRuleEngine(ruleSet,session.LiveRules) : rules;
         for (int i = 0; i < verdicts.Length; i++)
         {
             ConfirmedCard card = session.Hand[i];
-            PlayCheck check = rules.Check(card, session.Hand, session.Discard, session.ActiveColor);
+            PlayCheck check = currentRules.Check(card, session.Hand, session.Discard, session.ActiveColor);
             verdicts[i] = check;
             if (check.Legal)
             {
@@ -108,7 +116,11 @@ public class TutorService : MonoBehaviour
     TextRef BuildSummary()
     {
         if (legalBuffer.Count == 0)
+        {
+            if(session.IsLiveSession && session.LiveRules.PendingPenalty>0)
+                return new TextRef("tutor.livePenaltyDraw",new TextVar("n",session.LiveRules.PendingPenalty.ToString()));
             return new TextRef("tutor.cannotPlay");
+        }
 
         listBuilder.Length = 0;
 

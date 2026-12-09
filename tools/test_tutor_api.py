@@ -76,6 +76,17 @@ class TutorApiTests(unittest.TestCase):
         self.assertEqual(self.send().json()["answer"],
                          "Draw one card. Blue 2 misses the active colour and value.")
 
+    def test_live_penalty_uses_supplied_count_without_assigning_turn(self):
+        self.context['hand']=[dict(self.context['hand'][1],reason='DrawPenalty')]
+        self.context.update(suggested_draw_count=4,advisory_only=True)
+        self.completion({'answer':'A draw penalty remains.','suggested_card_id':''})
+        result=self.send()
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(result.json()['answer'],'If due on your turn: Draw 4 cards. A draw penalty remains.')
+        sent=json.loads(self.post.call_args.kwargs['json']['messages'][1]['content'])
+        self.assertEqual(sent['suggested_draw_count'],4)
+        self.assertTrue(sent['advisory_only'])
+
     def test_wild_match_illegal_advice_markdown_and_long_replies_are_rejected(self):
         for text in ("Red 3 matches the Wild card.", "Play Blue 2.", "Blue 2 is playable.", "**Red 3**",
                      "One reason. A second reason. A third reason.", "A reason. A second reason."):

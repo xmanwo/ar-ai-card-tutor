@@ -1,11 +1,15 @@
 @echo off
 setlocal
-set "UNO_MODEL=%~dp0yolo\uno-recognition-2026-11-20\models\best_hand_candidate_20261121.pt"
+rem Default: newly trained model that passed the normal/low-light/fan comparison.
+set "UNO_MODEL=%~dp0yolo\uno-recognition-2026-11-20\models\best_hand_lowlight_20261202.pt"
+rem Optional rollback: run_trained_hand_test.bat previous
+if /I "%~1"=="previous" set "UNO_MODEL=%~dp0yolo\uno-recognition-2026-11-20\models\best_hand_candidate_20261121.pt"
 if not exist "%UNO_MODEL%" (
     echo Trained candidate model not found: %UNO_MODEL%
     pause
     exit /b 1
 )
+echo Recognition model: %UNO_MODEL%
 rem Four-scale inference is the default trial: better recall without rotated views.
 set "UNO_SCALES=256,416,512,640"
 set "UNO_CONF=0.25"
