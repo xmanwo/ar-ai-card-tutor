@@ -65,42 +65,48 @@ public class TutorService : MonoBehaviour
             return;
         }
 
+        if (session.TurnSkipped)
+        {
+            Publish(TutorAdvice.Message("tutor.turnSkipped"));
+            return;
+        }
+
         if (!session.HasHand)
         {
             Publish(TutorAdvice.Message("why.notReady"));
             return;
         }
 
-        if (session.Discard == null)
+        if (session.RuleDiscard == null)
         {
             Publish(TutorAdvice.Message("why.noTopCard"));
             return;
         }
-        if (session.WaitingForWildDiscard)
+        if (session.NeedsLiveWildColour)
         {
-            Publish(TutorAdvice.Message(session.IsLiveSession?"scan.liveChooseColour":"scan.confirmWildDiscard"));
+            Publish(TutorAdvice.Message(session.LiveColourPromptKey));
             return;
         }
         if(session.IsLiveSession && !session.LiveUserTurn)
-        {Publish(TutorAdvice.Message("scan.liveWaitTurn"));return;}
+        {Publish(TutorAdvice.Message(session.LiveTurnMessageKey));return;}
 
         legalBuffer.Clear();
         legalLines.Clear();
         blockedLines.Clear();
         var verdicts = new PlayCheck[session.Hand.Count];
-        IRuleEngine currentRules=session.IsLiveSession ? new LiveRuleEngine(ruleSet,session.LiveRules) : rules;
+        IRuleEngine currentRules = session.IsLiveSession ? session.CreateLiveRuleEngine(ruleSet) : rules;
         for (int i = 0; i < verdicts.Length; i++)
         {
             ConfirmedCard card = session.Hand[i];
-            PlayCheck check = currentRules.Check(card, session.Hand, session.Discard, session.ActiveColor);
+            PlayCheck check = currentRules.Check(card, session.Hand, session.RuleDiscard, session.RuleActiveColour);
             verdicts[i] = check;
             if (check.Legal)
             {
                 legalBuffer.Add(card);
-                legalLines.Add(PlayReasonText.Describe(check, card, session.Discard));
+                legalLines.Add(PlayReasonText.Describe(check, card, session.RuleDiscard));
             }
             else if (blockedLines.Count < TutorAdvice.MaxBlockedLines)
-                blockedLines.Add(PlayReasonText.Describe(check, card, session.Discard));
+                blockedLines.Add(PlayReasonText.Describe(check, card, session.RuleDiscard));
         }
 
         bool unoAlert = (ruleSet == null || ruleSet.mustCallUno) && verdicts.Length == 2 && legalBuffer.Count > 0;

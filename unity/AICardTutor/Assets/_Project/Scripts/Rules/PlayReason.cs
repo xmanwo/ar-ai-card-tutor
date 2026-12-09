@@ -35,5 +35,6 @@ public enum PlayReason
     NotReady,
     DrawPenalty,
     StackDrawTwo,
-    StackDrawFour
+    StackDrawFour,
+    TurnSkipped
 }

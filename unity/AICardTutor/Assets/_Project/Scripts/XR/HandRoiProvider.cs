@@ -348,25 +348,25 @@ public class HandRoiProvider : MonoBehaviour
         return valid;
     }
 
-    // Display calibration only. This does not alter crop selection, card evidence or game state.
-    internal bool TryGetOverlayFrame(ARCameraManager camera,HandCropGeometry.Crop crop,int width,int height,
-        bool cropped,int frameId,float frameTime,out HandScanOverlay.Frame frame)
+    // The table uses image coordinates even if the eye overlay cannot be calibrated this frame.
+    internal HandScanOverlay.Frame GetOverlayFrame(ARCameraManager camera, HandCropGeometry.Crop crop,
+        int width, int height, int frameId, float frameTime)
     {
-        frame=default;
-        if(camera==null || width<=0 || height<=0)return false;
-        var eye=camera.GetComponent<Camera>();if(eye==null)return false;
-        Vector2 focal=default,principal=default;Pose lens=default;bool calibrated=false;
-        if(camera.TryGetIntrinsics(out var intrinsics) && intrinsics.resolution.x>0 && intrinsics.resolution.y>0 &&
+        var eye = camera != null ? camera.GetComponent<Camera>() : null;
+        Vector2 focal = default, principal = default;
+        Pose lens = Pose.identity;
+        bool calibrated = false;
+        if (eye != null && camera.TryGetIntrinsics(out var intrinsics) && intrinsics.resolution.x > 0 && intrinsics.resolution.y > 0 &&
             calibration.EnsureLoaded() && calibration.LeftOpticalFromHead.HasValue)
         {
-            var scale=new Vector2((float)width/intrinsics.resolution.x,(float)height/intrinsics.resolution.y);
-            focal=Vector2.Scale(intrinsics.focalLength,scale);principal=Vector2.Scale(intrinsics.principalPoint,scale);
-            lens=calibration.LeftOpticalFromHead.Value;calibrated=true;
+            var scale = new Vector2((float)width / intrinsics.resolution.x, (float)height / intrinsics.resolution.y);
+            focal = Vector2.Scale(intrinsics.focalLength, scale);
+            principal = Vector2.Scale(intrinsics.principalPoint, scale);
+            lens = calibration.LeftOpticalFromHead.Value;
+            calibrated = true;
         }
-        // A stretched uncalibrated image or an arbitrary 0.5 m plane cannot align to a nearby hand.
-        if(!calibrated || !TryGetDisplayDepth(out float depth))return false;
-        frame=new HandScanOverlay.Frame(eye,width,height,crop,cropped,frameId,frameTime,focal,principal,lens.rotation,true,lens.position,depth);
-        return true;
+        return new HandScanOverlay.Frame(eye, width, height, crop, true, frameId, frameTime,
+            focal, principal, lens.rotation, calibrated, lens.position, .9f);
     }
 
     internal bool TryGetDisplayDepth(out float depth)

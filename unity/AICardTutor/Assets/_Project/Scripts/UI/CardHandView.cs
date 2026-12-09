@@ -101,9 +101,10 @@ public class CardHandView : MonoBehaviour
         unoLabel.text = new TextRef("tutor.callUno").Resolve();
         unoPill = pill.gameObject;
         unoPill.SetActive(false);
-        liveButton = SmallButton("LiveToggle", new Vector2(118f, 30f), new Vector2(27f, 344f));
-        liveButtonLabel = Text(liveButton.transform, "Label", new Vector2(114f, 28f), Vector2.zero, 15f);
+        liveButton = SmallButton("LiveToggle", new Vector2(136f, 30f), new Vector2(31.5f, 344f));
+        liveButtonLabel = Text(liveButton.transform, "Label", new Vector2(132f, 28f), Vector2.zero, 16f);
         liveButtonLabel.alignment = TextAlignmentOptions.Center;
+        liveButtonLabel.fontStyle = FontStyles.Bold;
         liveButton.onClick.AddListener(() => { if (owner.client != null) owner.client.ToggleLive(); });
         clearLive=SmallButton("ClearLiveRecognition",new Vector2(130,30),new Vector2(170,344));
         clearLiveLabel=Text(clearLive.transform,"Label",new Vector2(126,28),Vector2.zero,14);
@@ -150,6 +151,7 @@ public class CardHandView : MonoBehaviour
         if (liveButton == null) return;
         bool running = owner.client != null && owner.client.LiveTracking;
         liveButton.interactable = owner.client != null && owner.client.CanToggleLive;
+        liveButton.targetGraphic.color = running ? new Color32(167, 48, 59, 255) : new Color32(16, 110, 97, 255);
         string label = new TextRef(running ? "scan.stopLive" : "scan.startLive").Resolve();
         if (liveButtonLabel.text != label) liveButtonLabel.text = label;
     }
@@ -163,12 +165,12 @@ public class CardHandView : MonoBehaviour
             var context=new List<ConfirmedCard>();
             var verifiedIds=new HashSet<string>();foreach(var held in session.Hand)verifiedIds.Add(held.id);
             if(cards!=null)foreach(var c in cards)context.Add(new ConfirmedCard(c));
-            var rules=new LiveRuleEngine(owner.DisplayTutor!=null?owner.DisplayTutor.ruleSet:null,session.LiveRules);
+            var rules = session.CreateLiveRuleEngine(owner.DisplayTutor != null ? owner.DisplayTutor.ruleSet : null);
             for(int i=0;i<context.Count;i++)
             {
                 var c=cards[i];bool trusted=!c.uncertain && c.matchingObservations>=GameSessionState.LiveConfirmationVotes;
-                bool legal=trusted && verifiedIds.Contains(c.liveCardId) && session.LiveUserTurn && !session.NeedsLiveWildColour && session.Discard!=null &&
-                    rules.Check(context[i],context,session.Discard,session.ActiveColor).Legal;
+                bool legal = trusted && verifiedIds.Contains(c.liveCardId) && session.ReadyForTutor &&
+                    rules.Check(context[i], context, session.RuleDiscard, session.RuleActiveColour).Legal;
                 result.Add(new Face{Id=c.liveCardId??("preview-"+i),Color=c.color,Value=c.value,Live=true,
                     Observations=c.matchingObservations,Uncertain=!trusted,Legal=legal,Drawn=session.IsRecentlyDrawn(c.liveCardId)});
             }
@@ -186,7 +188,7 @@ public class CardHandView : MonoBehaviour
         }
         else if (owner.DisplaySession != null)
         {
-            var advice = owner.DisplayTutor != null ? owner.DisplayTutor.Current : null;
+            var advice = owner.DisplayTutor != null && !owner.ReviewingSkip(lastState, lastDraft) ? owner.DisplayTutor.Current : null;
             foreach (var card in owner.DisplaySession.Hand)
             {
                 bool legal = false;
@@ -311,7 +313,7 @@ public class CardHandView : MonoBehaviour
                 string.Equals(top.Color, "Wild", System.StringComparison.OrdinalIgnoreCase)
                     ? top.Value : top.Color + " " + top.Value);
             string active=owner.DisplaySession!=null ? (live?owner.DisplaySession.LiveDisplayedColour:owner.DisplaySession.ActiveColor) : null;
-            if (!reviewingTop && !string.IsNullOrEmpty(active))
+            if (!reviewingTop && !string.IsNullOrEmpty(active) && (!live || !owner.DisplaySession.UsingOwnTopForAdvice))
                 meta.Append(live?" · ":"\n").Append(Local("Active colour: ", "生效颜色：")).Append(active);
             bool playedTop = !reviewingTop && top != null && owner.DisplaySession.LastPlayed == owner.DisplaySession.Discard;
             if(!live)meta.Append('\n').Append(reviewingTop ? Local("Review", "待确认") :
@@ -357,13 +359,18 @@ public class CardHandView : MonoBehaviour
         sameStack.interactable=settlePenalty.interactable=false;
         if(session!=null)
         {
-            int draw=session.LiveRules.SuggestedDraw(session.Hand,session.Discard,session.ActiveColor,rules);
-            text.Append('\n').Append(session.NeedsLiveWildColour ? Local("Choose colour, then Confirm","选择颜色后点确认") :
-                !session.LiveUserTurn ? Local("Waiting for a verified top change","等待顶牌核验变化后开始你的回合") :
+            int draw = session.LiveRules.SuggestedDraw(session.Hand, session.RuleDiscard, session.RuleActiveColour,
+                rules, !session.UsingOwnTopForAdvice);
+            text.Append('\n').Append(session.TurnSkipped ? new TextRef("tutor.turnSkipped").Resolve() :
+                session.NeedsLiveWildColour ? new TextRef(session.LiveColourPromptKey).Resolve() :
+                !session.LiveUserTurn ? new TextRef(session.LiveTurnMessageKey).Resolve() :
                 !session.HasHand ? Local("Your turn · verifying hand","你的回合 · 正在核验手牌") :
                 draw>0 ? Local($"Your turn: draw {draw}",$"你的回合：摸 {draw} 张") :
+                session.UsingOwnTopForAdvice ? new TextRef("scan.liveYourTurnColour",
+                    new TextVar("colour", session.RuleActiveColour)).Resolve() :
                 Local("Your turn: use green cards","你的回合：绿色牌可出"));
-            if(session.LiveRules.PendingPenalty>0 && session.LiveRules.CanStack(rules))text.Append(Local(" or stack same type","，或同类叠加"));
+            if (session.LiveUserTurn && !session.NeedsLiveWildColour && session.LiveRules.CanStack(rules))
+                text.Append(Local(" or stack same type","，或同类叠加"));
             sameStack.interactable=owner.client.CanConfirmSameStack;settlePenalty.interactable=session.LiveRules.PendingPenalty>0;
         }
         liveRuleText.text=text.ToString();stackLabel.text=Local("Same card stacked","确认同牌叠加");settleLabel.text=Local("Penalty settled","罚牌已结算");

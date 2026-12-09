@@ -30,11 +30,12 @@ public sealed class LiveRuleState
         PendingPenalty=System.Math.Max(0,PendingPenalty-count);
         if(PendingPenalty==0)PenaltyKind=CardValue.Unknown;Revision++;
     }
-    public int SuggestedDraw(IReadOnlyList<ConfirmedCard> hand,ConfirmedCard top,string activeColor,RuleSet rules)
+    public int SuggestedDraw(IReadOnlyList<ConfirmedCard> hand, ConfirmedCard top, string activeColor, RuleSet rules, bool honorSkip = true)
     {
+        if (honorSkip && StandardUnoRules.IsSkippingTop(top?.value)) return 0;
         if(PendingPenalty>0)return PendingPenalty;
         if(top==null || !GameSessionState.IsValidColor(activeColor))return 0;
-        var engine=new StandardUnoRules(rules);
+        var engine=new StandardUnoRules(rules, honorSkip);
         foreach(var card in hand)if(engine.Check(card,hand,top,activeColor).Legal)return 0;
         return hand.Count>0 ? 1 : 0;
     }
@@ -45,11 +46,16 @@ public sealed class LiveRuleEngine:IRuleEngine
     readonly RuleSet settings;
     readonly LiveRuleState state;
     readonly StandardUnoRules standard;
-    public LiveRuleEngine(RuleSet rules,LiveRuleState live){settings=rules;state=live;standard=new StandardUnoRules(rules);}
+    public LiveRuleEngine(RuleSet rules, LiveRuleState live, bool honorSkip = true)
+    {
+        settings = rules;
+        state = live;
+        standard = new StandardUnoRules(rules, honorSkip);
+    }
     public PlayCheck Check(ConfirmedCard card,IReadOnlyList<ConfirmedCard> hand,ConfirmedCard top,string activeColor)
     {
         var original=standard.Check(card,hand,top,activeColor);
-        if(state.PendingPenalty<=0 || top==null || card==null)return original;
+        if(state.PendingPenalty<=0 || top==null || card==null || original.Reason==PlayReason.TurnSkipped)return original;
         var value=CardFaces.ParseValue(card.value);
         if(value==state.PenaltyKind && state.CanStack(settings) && original.Legal)
             return PlayCheck.Playable(value==CardValue.DrawTwo ? PlayReason.StackDrawTwo : PlayReason.StackDrawFour,original.ActiveColor,original.TopName);

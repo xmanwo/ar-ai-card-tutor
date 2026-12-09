@@ -1,13 +1,16 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-/// <summary>One table location, five unique camera replies, no turn inference or spatial anchors.</summary>
+/// <summary>One table location and a three-reply verification threshold.</summary>
 internal sealed class LiveTableTracker
 {
-    internal const int RequiredVotes=3;
+    internal const int RequiredVotes = 3;
+    const int ReacquireAfterMisses = 3;
+    const float ConfirmConfidence = .45f;
     internal int Votes { get; private set; }
     internal int Missing { get; private set; }
     internal CardEntry Candidate { get; private set; }
+    internal CardEntry LowConfidencePreview { get; private set; }
     internal bool Ambiguous { get; private set; }
     int lastFrame=-1;
     string key;
@@ -15,21 +18,39 @@ internal sealed class LiveTableTracker
     HandScanOverlay.Frame previous;
     float depth=.9f;
     internal void Reset()
-    {lastFrame=-1;key=null;anchor=null;previous=default;depth=.9f;Votes=Missing=0;Candidate=null;Ambiguous=false;}
-    internal void RestartVerification()
-    {key=null;Votes=Missing=0;Candidate=null;Ambiguous=false;}
+    {
+        lastFrame = -1;
+        anchor = null;
+        previous = default;
+        depth = .9f;
+        Missing = 0;
+        PauseEvidence();
+    }
+
+    internal void PauseEvidence()
+    {
+        key = null;
+        Votes = 0;
+        Candidate = LowConfidencePreview = null;
+        Ambiguous = false;
+    }
     static Vector2 Centre(float[] b)=>new Vector2((b[0]+b[2])*.5f,(b[1]+b[3])*.5f);
     static float Size(float[] b)=>Mathf.Max(b[2]-b[0],b[3]-b[1]);
     static float[] Body(CardEntry card)=>card?.bbox; // Anchor by the printed corner, never the estimated whole-card body.
     internal CardEntry Observe(HandScanOverlay.Frame frame,IReadOnlyList<CardEntry> outside,ConfirmedCard seed)
     {
         if(frame.Id<=lastFrame)return Candidate;
-        lastFrame=frame.Id;Ambiguous=false;
-        var valid=new List<CardEntry>();
-        if(outside!=null)foreach(var card in outside)
-            if(LiveSceneZones.OutsideHand(card,frame.Crop) && !card.uncertain && card.confidence>=.45f && UnoCardKey.For(card.color,card.value)!=null)valid.Add(card);
-        valid=LiveSceneZones.UniqueBodies(valid);
-        CardEntry chosen=null;
+        lastFrame = frame.Id;
+        Ambiguous = false;
+        LowConfidencePreview = null;
+        var visible = new List<CardEntry>();
+        if (outside != null)
+            foreach (var card in outside)
+                if (LiveSceneZones.OutsideHand(card, frame.Crop) && UnoCardKey.For(card.color, card.value) != null)
+                    visible.Add(card);
+        visible = LiveSceneZones.UniqueBodies(visible);
+        var valid = visible.FindAll(card => !card.uncertain && card.confidence >= ConfirmConfidence);
+        CardEntry chosen = null;
         if(anchor!=null)
         {
             var predicted=Reproject(anchor,previous,frame,depth);float best=float.PositiveInfinity,second=float.PositiveInfinity;
@@ -43,14 +64,28 @@ internal sealed class LiveTableTracker
             if(chosen!=null && second-best<.15f){chosen=null;Ambiguous=true;}
             anchor=predicted;
         }
-        else
+        // A new top may be deliberately placed far from a stale anchor. After three
+        // misses, a unique (or uniquely matching) outside card can start a fresh vote.
+        if (chosen == null && !Ambiguous && (anchor == null || Missing + 1 >= ReacquireAfterMisses))
         {
-            var matches=valid.FindAll(c=>seed!=null && GameSessionState.SameFace(c.color,c.value,seed.color,seed.value));
-            if(matches.Count==1)chosen=matches[0];else if(valid.Count==1)chosen=valid[0];else Ambiguous=valid.Count>1;
+            chosen = ChooseSingle(valid, seed, out bool ambiguous);
+            Ambiguous = ambiguous;
         }
-        previous=frame;
-        if(chosen==null)
-        {Missing++;Votes=0;Candidate=null;key=null;if(Missing>30)anchor=null;return null;}
+        previous = frame;
+        if (chosen == null)
+        {
+            Missing++;
+            Votes = 0;
+            Candidate = null;
+            key = null;
+            if (Missing >= ReacquireAfterMisses) anchor = null;
+            if (valid.Count == 0)
+            {
+                LowConfidencePreview = ChooseSingle(visible, seed, out bool ambiguous);
+                Ambiguous = ambiguous;
+            }
+            return null;
+        }
         string next=UnoCardKey.For(chosen.color,chosen.value);
         Votes=next==key ? Votes+1 : 1;key=next;Missing=0;
         float confidence=Candidate!=null && next==UnoCardKey.For(Candidate.color,Candidate.value) ? Mathf.Max(Candidate.confidence,chosen.confidence) : chosen.confidence;
@@ -58,6 +93,16 @@ internal sealed class LiveTableTracker
         anchor=(float[])chosen.bbox.Clone();depth=EstimateDepth(frame,chosen);
         return Candidate;
     }
+    static CardEntry ChooseSingle(List<CardEntry> cards, ConfirmedCard seed, out bool ambiguous)
+    {
+        ambiguous = false;
+        if (cards.Count == 1) return cards[0];
+        var matching = cards.FindAll(card => seed != null && GameSessionState.SameFace(card.color, card.value, seed.color, seed.value));
+        if (matching.Count == 1) return matching[0];
+        ambiguous = cards.Count > 1;
+        return null;
+    }
+
     internal float Depth=>depth;
     internal static float EstimateDepth(HandScanOverlay.Frame frame,CardEntry card)
     {

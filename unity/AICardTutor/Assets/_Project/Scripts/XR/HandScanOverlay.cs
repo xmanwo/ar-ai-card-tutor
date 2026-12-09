@@ -63,12 +63,15 @@ internal sealed class HandScanOverlay:MonoBehaviour
     internal void StyleAsTable(){cardTint=new Color(.72f,.28f,1f);drawRegion=false;}
 
     internal void Configure(ARCameraManager camera,HandRoiProvider roi){cameraManager=camera;handRoi=roi;}
-    internal void ShowFrame(Frame frame,IReadOnlyList<CardEntry> result,DisplayImageMotion.Image image)
+    internal bool ShowFrame(Frame frame,IReadOnlyList<CardEntry> result,DisplayImageMotion.Image image)
     {
         // Commit crop and indices atomically, after the matching response has arrived.
-        if(frame.Id<=lastReply || Time.unscaledTime-frame.CapturedAt>(drawRegion?1.5f:3f))return;
+        if(frame.Id<=lastReply || Time.unscaledTime-frame.CapturedAt>(drawRegion?1.5f:3f))return false;
         reference=image;regionOffset=default;displayDepth=frame.Depth;lastImageTime=-1;offsetsX.Clear();offsetsY.Clear();
         ShowRegion(frame);ShowCorners(frame,result);nextMotionAt=0;
+        for (int i = 0; i < cardCount; i++)
+            if (cards[i].Rect != null && cards[i].Rect.gameObject.activeInHierarchy) return true;
+        return false;
     }
 
     internal void ShowRegion(Frame frame)
@@ -103,6 +106,8 @@ internal sealed class HandScanOverlay:MonoBehaviour
         if(eye==null)return false;
         if(hud==null)
         {
+            cards.Clear();
+            cardCount = 0;
             var root=new GameObject("Recognition boxes 2D",typeof(RectTransform),typeof(Canvas),typeof(CanvasGroup));
             // Screen Space - Camera renders to the XR eyes. Screen Space - Overlay is not
             // rendered by URP to XR. Rectangles remain 2D; plane distance only corrects binocular disparity.
@@ -223,15 +228,15 @@ internal sealed class HandScanOverlay:MonoBehaviour
     }
     void LateUpdate()
     {
-        if(hud==null || !hud.gameObject.activeSelf)return;
+        if(hud==null || hud.worldCamera==null || !hud.gameObject.activeSelf)return;
         if(handRoi!=null && handRoi.TryGetDisplayDepth(out float depth))displayDepth=depth;
         hud.planeDistance=Mathf.Max(hud.worldCamera.nearClipPlane+.05f,displayDepth);
         FollowImage();RefreshRegion();RefreshCards();
         if(Time.unscaledTime-lastRegionAt>1.5f || reference!=null && offsetsX.Count==0 && lastImageTime>=0)region.gameObject.SetActive(false);
-        // Keep the table marker visible through missed/filtered replies so the user
-        // can see the last place being inspected. Hide() still clears it when Live stops.
-        if(drawRegion && Time.unscaledTime-lastCardsAt>1.5f)
-            for(int i=0;i<cardCount;i++)cards[i].Rect.gameObject.SetActive(false);
+        // Keep a brief table marker through misses without showing an old location indefinitely.
+        if (Time.unscaledTime - lastCardsAt > (drawRegion ? 1.5f : 2f))
+            for (int i = 0; i < cardCount; i++)
+                if (cards[i].Rect != null) cards[i].Rect.gameObject.SetActive(false);
     }
     static bool Finite(float value)=>!float.IsNaN(value)&&!float.IsInfinity(value);
     internal void Hide()
@@ -239,7 +244,8 @@ internal sealed class HandScanOverlay:MonoBehaviour
         if(hud!=null)hud.gameObject.SetActive(false);
         cardCount=0;lastReply=-1;regionFrame=default;lastRegionAt=lastCardsAt=-999;
         reference=null;regionOffset=default;lastImageTime=-1;offsetsX.Clear();offsetsY.Clear();
-        foreach(var item in cards)item.Rect.gameObject.SetActive(false);
+        foreach (var item in cards)
+            if (item.Rect != null) item.Rect.gameObject.SetActive(false);
     }
     void OnDisable()=>Hide();
     void OnDestroy()

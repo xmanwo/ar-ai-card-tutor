@@ -417,27 +417,13 @@ public class HandRescanHud : MonoBehaviour
         var rect = (RectTransform)root.transform;
         canvas.overrideSorting = true;
 
-        var coach = scanPanel != null ? scanPanel.CoachRoot : null;
-        if (coach != null)
-        {
-            // Under the coach rail: only visible when the learner looks left, never in the way.
-            rect.SetParent(coach, false);
-            rect.localRotation = Quaternion.identity;
-            rect.localScale = Vector3.one;
-            rect.anchorMin = rect.anchorMax = new Vector2(.5f, 0f);
-            rect.pivot = new Vector2(.5f, .5f);
-            rect.sizeDelta = new Vector2(200f, 62f);
-            rect.anchoredPosition3D = new Vector3(0f, -72f, 0f);
-        }
-        else
-        {
-            rect.SetParent(cam.transform, false);
-            rect.localPosition = new Vector3(0f, -0.24f, 0.8f);
-            var rigScale = cam.transform.lossyScale;
-            rect.localScale = new Vector3(unitsToMetres / Safe(rigScale.x),
-                unitsToMetres / Safe(rigScale.y), unitsToMetres / Safe(rigScale.z));
-            rect.sizeDelta = new Vector2(220f, 70f);
-        }
+        // Keep the placement control above the gaze in both modes.
+        rect.SetParent(cam.transform, false);
+        rect.localPosition = new Vector3(0f, 0.30f, 0.8f);
+        var rigScale = cam.transform.lossyScale;
+        rect.localScale = new Vector3(unitsToMetres / Safe(rigScale.x),
+            unitsToMetres / Safe(rigScale.y), unitsToMetres / Safe(rigScale.z));
+        rect.sizeDelta = new Vector2(220f, 70f);
 
         var target = NewRect("PlacementToggle", rect, 200f);
         target.sizeDelta = rect.sizeDelta;

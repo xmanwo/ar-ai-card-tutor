@@ -16,7 +16,6 @@ public class AiTutorPanel : MonoBehaviour
     static readonly Color32 DisabledText = new Color32(208, 219, 226, 255);
 
     AiTutorClient client;
-    TutorPanel tutorView;
     HandRescanHud handHud;
     TMP_Text heading, stepText, title, status, answer, foot, explainLabel, hintLabel;
     Outline explainBorder, hintBorder;
@@ -24,12 +23,13 @@ public class AiTutorPanel : MonoBehaviour
     float pressedUntil;
     Language previousLanguage;
     AiTutorClient.Availability previousState;
+    TutorService previousTutor;
+    TutorAdvice previousAdvice;
 
     void Start()
     {
         var tutorPanel = GetComponent<TutorPanel>();
         if (tutorPanel == null || tutorPanel.legalText == null) return;
-        tutorView = tutorPanel;
         client = GetComponent<AiTutorClient>();
         if (client == null) client = gameObject.AddComponent<AiTutorClient>();
         client.tutor = tutorPanel.tutor;
@@ -68,8 +68,6 @@ public class AiTutorPanel : MonoBehaviour
         explain.onClick.AddListener(() => Ask(explain, "explain"));
         hint.onClick.AddListener(() => Ask(hint, "hint"));
         client.Changed += Render;
-        previousLanguage = Loc.Current;
-        previousState = client.State;
 
         // The local rule block is a sibling of this panel; keep it above the coach background.
         if (tutorPanel.legalText != null) tutorPanel.legalText.transform.SetAsLastSibling();
@@ -89,12 +87,10 @@ public class AiTutorPanel : MonoBehaviour
     void Update()
     {
         if (client == null) return;
-        if (previousLanguage != Loc.Current || previousState != client.State)
-        {
-            previousLanguage = Loc.Current;
-            previousState = client.State;
+        var tutor = client.EffectiveTutor;
+        if (previousLanguage != Loc.Current || previousState != client.State ||
+            previousTutor != tutor || previousAdvice != tutor?.Current)
             Render();
-        }
         else
             RefreshButtonAppearance();
     }
@@ -104,17 +100,19 @@ public class AiTutorPanel : MonoBehaviour
         heading.text = AiTutorClient.Local("COACH · DEEPSEEK", "教练 · DEEPSEEK");
         stepText.text = AiTutorClient.Local("1  Discard   ›   2  Hand   ›   3  Play",
             "1  桌顶   ›   2  手牌   ›   3  出牌");
-        var service = client.EffectiveTutor;
-        var session = service != null ? service.session : null;
-        title.text = session == null || session.Discard == null
-            ? AiTutorClient.Local("Scan the discard", "扫描桌顶牌")
-            : !session.HasHand
-                ? AiTutorClient.Local("Scan your hand", "扫描手牌")
-                : AiTutorClient.Local("Choose a card", "选择要出的牌");
+        previousLanguage = Loc.Current;
+        previousState = client.State;
+        previousTutor = client.EffectiveTutor;
+        previousAdvice = previousTutor != null ? previousTutor.Current : null;
+        var session = previousTutor != null ? previousTutor.session : null;
+        title.text = session?.IsLiveSession == true ? AiTutorClient.Local("Live guidance", "实时指导") :
+            session == null || session.Discard == null ? AiTutorClient.Local("Scan the discard", "扫描桌顶牌") :
+            !session.HasHand ? AiTutorClient.Local("Scan your hand", "扫描手牌") :
+            AiTutorClient.Local("Choose a card", "选择要出的牌");
         explainLabel.text = AiTutorClient.Local("Explain", "解释牌局");
         hintLabel.text = AiTutorClient.Local("Give a hint", "给我提示");
         status.text = client.ReadinessMessage;
-        status.color = client.State == AiTutorClient.Availability.Offline
+        status.color = previousState == AiTutorClient.Availability.Offline
             ? new Color32(245, 185, 66, 255) : new Color32(170, 179, 197, 255);
         answer.text = client.CanAsk ? client.Answer : string.Empty;
         foot.text = AiTutorClient.Local("Local rules ready · AI optional",

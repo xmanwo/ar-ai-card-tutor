@@ -108,14 +108,14 @@ public class TutorialOverlay : MonoBehaviour
             new Step
             {
                 Title = "Rescan",
-                Body = "The round button under the table rail re-reads your hand right now.",
+                Body = "The round button under the table rail re-scans the current pile or hand.",
                 Anchor = () => hud != null ? hud.transform.position : Vector3.zero,
                 Offset = new Vector3(0f, .05f, 0f)
             },
             new Step
             {
                 Title = "Lock UI",
-                Body = "Pins both panels in the room at 45 degrees.\nPress again (Move UI) to carry them with your view.",
+                Body = "Pins both panels in the room.\nThe button stays in view. Press Move UI to reposition.",
                 Anchor = () => hud != null && hud.PlacementAnchor != null ? hud.PlacementAnchor.position : Vector3.zero,
                 Offset = new Vector3(0f, .05f, 0f)
             }
