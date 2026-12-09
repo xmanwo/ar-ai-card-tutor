@@ -21,6 +21,7 @@ public struct ScanFrame
     public HandCropGeometry.Crop crop;
     public int fullWidth, fullHeight;
     public bool cropped;
+    public byte[] sceneJpeg;
 }
 
 /// <summary>What a scan source hands back.</summary>
@@ -28,6 +29,8 @@ public struct CardScanResult
 {
     public int frameId;
     public List<CardEntry> cards;
+    public List<CardEntry> tableCards;
+    public bool sceneSupported;
     public float latencyMs;
 
     /// <summary>Short note for the log, e.g. "35ms inference". May be empty.</summary>

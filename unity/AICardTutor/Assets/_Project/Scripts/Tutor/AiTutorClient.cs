@@ -10,12 +10,16 @@ public class AiTutorClient : MonoBehaviour
     public enum Availability
     {
         MissingTutor, MissingSession, MissingBoth, MissingHand, MissingDiscard, MissingColor,
-        Checking, Offline, Busy, Ready
+        Checking, Offline, Busy, Ready, TurnSkipped, AwaitingWildTop
     }
 
     const float HealthCheckInterval = 5f;
 
     public TutorService tutor;
+    public TutorService EffectiveTutor
+    {
+        get { var panel=GetComponent<ScanPanel>();return panel!=null ? panel.DisplayTutor : tutor; }
+    }
     public HttpCardScanSource scanSource;
     public int timeoutSeconds = 30;
     public bool Busy => activeRequest != null;
@@ -27,13 +31,17 @@ public class AiTutorClient : MonoBehaviour
     {
         get
         {
-            if (tutor == null) return Availability.MissingTutor;
-            var saved = tutor.session;
+            var service=EffectiveTutor;
+            if (service == null) return Availability.MissingTutor;
+            var saved = service.session;
             if (saved == null) return Availability.MissingSession;
+            if (saved.TurnSkipped) return Availability.TurnSkipped;
+            if (saved.NeedsLiveWildColour) return Availability.MissingColor;
+            if (saved.IsLiveSession && !saved.LiveUserTurn) return Availability.AwaitingWildTop;
             if (!saved.HasHand && saved.Discard == null) return Availability.MissingBoth;
             if (!saved.HasHand) return Availability.MissingHand;
             if (saved.Discard == null) return Availability.MissingDiscard;
-            if (string.IsNullOrEmpty(saved.ActiveColor)) return Availability.MissingColor;
+            if (string.IsNullOrEmpty(saved.RuleActiveColour)) return Availability.MissingColor;
             return Availability.Ready;
         }
     }
@@ -61,7 +69,11 @@ public class AiTutorClient : MonoBehaviour
                 case Availability.MissingBoth: return Local("Confirm the discard AND your hand.", "请分别确认桌顶与手牌。");
                 case Availability.MissingHand: return Local("Discard saved. Confirm your hand.", "桌顶已保存，请确认手牌。");
                 case Availability.MissingDiscard: return Local("Hand saved. Confirm the discard.", "手牌已保存，请确认桌顶。");
-                case Availability.MissingColor: return Local("Choose and confirm the active colour.", "请选择并确认当前颜色。");
+                case Availability.MissingColor: return EffectiveTutor.session.ChoosingOwnLiveWildColour
+                    ? new TextRef("scan.liveChooseOwnColour").Resolve()
+                    : Local("Choose and confirm the active colour.", "请选择并确认当前颜色。");
+                case Availability.TurnSkipped: return new TextRef("tutor.turnSkipped").Resolve();
+                case Availability.AwaitingWildTop: return new TextRef(EffectiveTutor.session.LiveTurnMessageKey).Resolve();
                 case Availability.Checking: return Local("Checking AI service…", "正在检查 AI 服务……");
                 case Availability.Offline: return Local("AI offline · Local rules active", "AI 离线 · 本地规则可用");
                 case Availability.Busy: return Local("Waiting for DeepSeek...", "正在等待 DeepSeek……");
@@ -86,6 +98,7 @@ public class AiTutorClient : MonoBehaviour
     object hand;
     string activeColor;
     bool drawFourRule;
+    int liveRulesRevision;
     string language;
 
     [Serializable] public class CardData
@@ -105,6 +118,8 @@ public class AiTutorClient : MonoBehaviour
         public CardData discard;
         public bool wild_draw_four_needs_no_active_colour;
         public bool uno_alert;
+        public int suggested_draw_count;
+        public bool advisory_only;
     }
     [Serializable] public class ResponseData
     {
@@ -149,12 +164,13 @@ public class AiTutorClient : MonoBehaviour
 
     bool SnapshotMatches()
     {
-        return tutor != null && tutor.session == session && session.Hand == hand &&
-            session.Discard == discard && session.ActiveColor == activeColor &&
+        return EffectiveTutor != null && EffectiveTutor.session == session && session.Hand == hand &&
+            session.RuleDiscard == discard && session.RuleActiveColour == activeColor &&
+            (session.IsLiveSession?session.LiveRules.Revision:0)==liveRulesRevision &&
             RuleFlag() == drawFourRule && CurrentLanguage() == language;
     }
 
-    bool RuleFlag() => tutor.ruleSet == null || tutor.ruleSet.wildDrawFourNeedsNoActiveColour;
+    bool RuleFlag() => EffectiveTutor.ruleSet == null || EffectiveTutor.ruleSet.wildDrawFourNeedsNoActiveColour;
     static string CurrentLanguage() => Loc.Current == Language.Zh ? "zh" : "en";
     public static string Local(string en, string zh) => Loc.Current == Language.Zh ? zh : en;
 
@@ -205,13 +221,15 @@ public class AiTutorClient : MonoBehaviour
         if (!CanAsk || ResolveBaseUrl() != checkedEndpoint) return;
         if (mode != "explain" && mode != "hint") return;
 
-        var advice = tutor.Current;
-        if (advice == null || !advice.Ready || advice.Verdicts.Count != tutor.session.Hand.Count) return;
-        session = tutor.session;
-        discard = session.Discard;
+        var service=EffectiveTutor;
+        var advice = service.Current;
+        if (advice == null || !advice.Ready || advice.Verdicts.Count != service.session.Hand.Count) return;
+        session = service.session;
+        discard = session.RuleDiscard;
         hand = session.Hand;
-        activeColor = session.ActiveColor;
+        activeColor = session.RuleActiveColour;
         drawFourRule = RuleFlag();
+        liveRulesRevision=session.IsLiveSession?session.LiveRules.Revision:0;
         language = CurrentLanguage();
         int id = ++generation;
         var cards = new CheckedCardData[session.Hand.Count];
@@ -228,7 +246,9 @@ public class AiTutorClient : MonoBehaviour
             snapshot_id = id, language = language, mode = mode, hand = cards,
             discard = new CardData { id = discard.id, color = discard.color, value = discard.value },
             active_color = activeColor, wild_draw_four_needs_no_active_colour = drawFourRule,
-            uno_alert = advice.UnoAlert
+            uno_alert = advice.UnoAlert,
+            suggested_draw_count=session.IsLiveSession ? session.LiveRules.SuggestedDraw(session.Hand, discard, activeColor, service.ruleSet, !session.UsingOwnTopForAdvice) : advice.LegalCount>0?0:1,
+            advisory_only=session.IsLiveSession && !session.LiveUserTurn
         };
         CancelHealthCheck();
         Answer = string.Empty;

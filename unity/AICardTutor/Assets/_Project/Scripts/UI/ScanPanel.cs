@@ -23,6 +23,8 @@ public class ScanPanel : MonoBehaviour, IScanView
     [Header("Tutor")]
     [Tooltip("Optional. When present, confirming a hand or the discard refreshes the advice.")]
     public TutorService tutor;
+    internal GameSessionState DisplaySession => client!=null && client.LiveTracking ? client.LiveSession : session;
+    internal TutorService DisplayTutor => client!=null && client.LiveTracking ? client.LiveTutor : tutor;
 
     /// <summary>
     /// Which pile the next scan targets. A game always starts by reading the discard pile, because
@@ -36,6 +38,8 @@ public class ScanPanel : MonoBehaviour, IScanView
     public TMP_Text wildColorText;
 
     string pendingWildColor;
+    string pendingLiveWildColor,liveWildToken;
+    string SelectedWildColor => client!=null && client.LiveTracking ? pendingLiveWildColor : pendingWildColor;
     ScanState lastRenderedState = ScanState.Seeking;
     CardHandView cardFaces;
 
@@ -58,14 +62,43 @@ public class ScanPanel : MonoBehaviour, IScanView
     int handClockResetFrame = -1;
     bool handLocked, discardPending, discardQueued, handFocused;
 
-    internal bool HandScanCanRun => automaticHandScan && !discardPending && session != null && session.Discard != null;
+    internal bool HandScanCanRun => automaticHandScan && (client == null || !client.LiveTracking) &&
+        !discardPending && session != null && session.Discard != null;
     internal bool CanHoldHandScan => HandScanCanRun && (handFocused || handLocked);
-    internal bool CanRescanCurrent => !automaticHandScan || (!discardPending && ActiveTarget == ScanTarget.Hand);
+    internal bool CanRescanCurrent => !automaticHandScan || !discardQueued;
+    internal ScanTarget RescanTarget => HandScanCanRun ? ScanTarget.Hand : ActiveTarget;
+
+    internal void BreakHandScanStreak()
+    {
+        if (DisplaySession != null) DisplaySession.BreakLiveVerification();
+    }
+
+    internal bool TryApplyLiveHandRound(IReadOnlyList<CardEntry> cards, int previousCount, out string message)
+    {
+        message = null;
+        if (client == null || !client.LiveTracking || client.LiveSession==null) return false;
+        var live=client.LiveSession;
+        var previousPlay = live.LastPlayed;
+        int revision=live.LiveRules.Revision;
+        bool handChanged=live.TryApplyLiveHandScan(cards, previousCount, client.LiveTutor!=null ? client.LiveTutor.ruleSet : null, out int drawn);
+        if (!handChanged && revision==live.LiveRules.Revision)
+            return false;
+        if (live.LastPlayed != previousPlay)
+            message = new TextRef("scan.played", new TextVar("card", live.LastPlayed.DisplayName)).Resolve();
+        else if (drawn > 0)
+            message = new TextRef(drawn == 1 ? "scan.drewOne" : "scan.drewMany",
+                new TextVar("n", drawn.ToString())).Resolve();
+        if (client.LiveTutor != null) client.LiveTutor.Evaluate();
+        return true;
+    }
 
     [Header("Placement")]
     [Tooltip("Reparent to the head camera on start so the panel always sits in view, " +
              "wherever it was dropped in the hierarchy.")]
     public bool attachToCamera = true;
+
+    [Tooltip("Play the seven-step walkthrough once when the app starts.")]
+    public bool showTutorialOnStart = true;
 
     [Tooltip("Local offset from the camera, in metres. X right, Y up, Z forward. " +
              "Kept nearer than the camera preview quad (z=1.0) so the two can never fight for depth.")]
@@ -225,7 +258,16 @@ public class ScanPanel : MonoBehaviour, IScanView
             return;
 
         bool runtime = Application.isPlaying;
-        float legalX = runtime ? RightPanelX : 60f;
+        if (runtime)
+        {
+            // The coach rail is a separate canvas, so its rule lines must move with it.
+            var coach = CoachRoot;
+            Reparent(tutorPanel.legalText, coach);
+            Reparent(tutorPanel.reasonText, coach);
+            Reparent(tutorPanel.blockedText, coach);
+        }
+
+        float legalX = 0f;
         float legalY = runtime ? 190f : 17f;
 
         // The local-rule headline sits at the top of the right coach rail.
@@ -267,9 +309,9 @@ public class ScanPanel : MonoBehaviour, IScanView
         float reasonHeight = Mathf.Min(reason, available - Mathf.Min(blocked, available * .5f));
         float blockedHeight = Mathf.Min(blocked, available - reasonHeight);
         float y = top - (available - reasonHeight - blockedHeight) * .55f;
-        Place(panel.reasonText?.rectTransform, CoachContentWidth, reasonHeight, RightPanelX, y - reasonHeight * .5f);
+        Place(panel.reasonText?.rectTransform, CoachContentWidth, reasonHeight, 0f, y - reasonHeight * .5f);
         y -= reasonHeight + gap;
-        Place(panel.blockedText?.rectTransform, CoachContentWidth, blockedHeight, RightPanelX, y - blockedHeight * .5f);
+        Place(panel.blockedText?.rectTransform, CoachContentWidth, blockedHeight, 0f, y - blockedHeight * .5f);
     }
 
     static float RuleTextHeight(TMP_Text line) => line == null || string.IsNullOrEmpty(line.text)
@@ -283,7 +325,7 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     internal static void ApplyAiLayout(RectTransform rect)
     {
-        Place(rect, RightPanelWidth, PanelHeight, RightPanelX, 0f);
+        Place(rect, RightPanelWidth, PanelHeight, 0f, 0f);
     }
 
     internal static float FooterCentreY => -PanelHeight * .5f + FooterPadding + FooterHeight * .5f;
@@ -393,6 +435,13 @@ public class ScanPanel : MonoBehaviour, IScanView
             button.targetGraphic.color = colour;
     }
 
+    static void Reparent(TMP_Text text, Transform parent)
+    {
+        if (text == null || parent == null) return;
+        var rect = text.rectTransform;
+        if (rect.parent != parent) rect.SetParent(parent, false);
+    }
+
     static void Place(RectTransform rect, float width, float height, float x, float y)
     {
         if (rect == null)
@@ -415,10 +464,41 @@ public class ScanPanel : MonoBehaviour, IScanView
             Render(ScanState.Seeking, null, client.Cards, string.Empty);
 
         RefreshSavedState();
+        var rulesView=GetComponent<TutorPanel>();
+        if(rulesView!=null && DisplayTutor!=null)rulesView.Render(DisplayTutor.Current);
     }
 
     Camera headCamera;
-    internal bool PlacementLocked { get; private set; }
+    internal bool PlacementLocked { get; private set; } = true;
+
+    /// <summary>Where the initial head pose put the two rails. Null until Start.</summary>
+    internal Transform RailRig { get; private set; }
+    internal Vector3 RailHead { get; private set; }
+    internal Vector3 RailForward { get; private set; } = Vector3.forward;
+
+    RectTransform coachRoot;
+
+    /// <summary>
+    /// The coach rail has its own world-space canvas so the two rails can sit at different yaw
+    /// angles. Sharing one canvas forces them into a single plane.
+    /// </summary>
+    internal RectTransform CoachRoot
+    {
+        get
+        {
+            if (coachRoot != null) return coachRoot;
+
+            var go = new GameObject("CoachPanel",
+                typeof(RectTransform), typeof(Canvas), typeof(TrackedDeviceGraphicRaycaster));
+            coachRoot = (RectTransform)go.transform;
+            coachRoot.sizeDelta = new Vector2(RightPanelWidth, PanelHeight);
+
+            var canvas = go.GetComponent<Canvas>();
+            canvas.renderMode = RenderMode.WorldSpace;
+            canvas.sortingOrder = 1;
+            return coachRoot;
+        }
+    }
 
     internal static Camera FindHeadCamera()
     {
@@ -436,7 +516,99 @@ public class ScanPanel : MonoBehaviour, IScanView
             return;
         }
 
-        FollowHeadCamera();
+        PlaceRails();
+        StartCoroutine(PlaceRailsWhenTracked());
+        if (showTutorialOnStart) StartCoroutine(ShowTutorialOnce());
+    }
+
+    bool tutorialShown;
+
+    /// <summary>Waits for tracking so the card lands in front of the wearer, not at the floor.</summary>
+    System.Collections.IEnumerator ShowTutorialOnce()
+    {
+        if (tutorialShown) yield break;
+        tutorialShown = true;
+
+        // Let the rails settle first; the card is placed from the same head snapshot.
+        for (int frame = 0; frame < 90; frame++)
+        {
+            if (headCamera != null && headCamera.transform.position.y > 0.3f) break;
+            yield return null;
+        }
+        yield return new WaitForSeconds(.6f);
+        TutorialOverlay.Show(this);
+    }
+
+    /// <summary>The camera sits at y=0 until tracking starts, which would pin the rails to the floor.</summary>
+    System.Collections.IEnumerator PlaceRailsWhenTracked()
+    {
+        for (int frame = 0; frame < 30; frame++)
+        {
+            if (headCamera != null && headCamera.transform.position.y > 0.3f) break;
+            yield return null;
+        }
+        PlaceRails();
+    }
+
+    /// <summary>How far to the side of the initial gaze each rail sits. Tune in the Inspector.</summary>
+    public float railYawDegrees = 35f;
+
+    /// <summary>Distance from the head to each rail centre, in metres.</summary>
+    public float railDistance = 0.85f;
+
+    const float LockedRailHorizontalInset = 0.09f;
+    const float FollowingRailHorizontalInset = 0.05f;
+
+    /// <summary>
+    /// Pins both rails to the rig instead of the camera. They keep the yaw they had when the app
+    /// started, so the learner turns their head to read a rail instead of carrying it around.
+    /// </summary>
+    void PlaceRails()
+    {
+        var cam = headCamera;
+        if (cam == null) return;
+
+        var rig = cam.transform.parent != null ? cam.transform.parent : cam.transform;
+        Vector3 head = cam.transform.position;
+        Vector3 forward = cam.transform.forward;
+        forward.y = 0f;
+        if (forward.sqrMagnitude < .0001f) forward = Vector3.forward;
+        forward.Normalize();
+
+        RailRig = rig;
+        RailHead = head;
+        RailForward = forward;
+
+        PlaceRail((RectTransform)transform, rig, head, forward, railYawDegrees);
+        PlaceRail(CoachRoot, rig, head, forward, -railYawDegrees);
+    }
+
+    void PlaceRail(RectTransform rail, Transform rig, Vector3 head, Vector3 forward, float yaw)
+    {
+        if (rail == null) return;
+
+        rail.SetParent(rig, true);
+
+        Vector3 dir = Quaternion.AngleAxis(yaw, Vector3.up) * forward;
+        Vector3 pos = head + dir * Mathf.Max(.3f, railDistance);
+        pos.y += localOffset.y;
+        // Keep the original facing while shifting the centre along the horizontal axis.
+        rail.rotation = Quaternion.LookRotation(pos - head, Vector3.up);
+        Vector3 right = Vector3.Cross(Vector3.up, forward);
+        float side = Vector3.Dot(pos - head, right);
+        rail.position = pos + right * (Mathf.MoveTowards(side, 0f, LockedRailHorizontalInset) - side);
+
+        // Cancel out any scale on the rig, otherwise the panel comes out the wrong size.
+        Vector3 s = rig.lossyScale;
+        rail.localScale = new Vector3(
+            panelScale / (s.x == 0f ? 1f : s.x),
+            panelScale / (s.y == 0f ? 1f : s.y),
+            panelScale / (s.z == 0f ? 1f : s.z));
+
+        var canvas = rail.GetComponent<Canvas>();
+        if (canvas != null) canvas.worldCamera = headCamera;
+
+        Debug.Log($"[ScanPanel] {rail.name} at {rail.position}, yaw {yaw:0} deg, scale {panelScale}");
     }
 
     internal bool TryTogglePlacementLock()
@@ -445,14 +617,14 @@ public class ScanPanel : MonoBehaviour, IScanView
             return false;
 
         if (PlacementLocked)
+        {
+            // Locked on the two rails -> hand the panel back to the head so it can be carried.
             FollowHeadCamera();
+        }
         else
         {
-            // A World Space canvas can recalculate its RectTransform on becoming a scene root.
-            var position = transform.position;
-            var rotation = transform.rotation;
-            transform.SetParent(null, true);
-            transform.SetPositionAndRotation(position, rotation);
+            // Following the head -> pin both rails around the current gaze.
+            PlaceRails();
         }
 
         PlacementLocked = !PlacementLocked;
@@ -469,6 +641,13 @@ public class ScanPanel : MonoBehaviour, IScanView
         transform.localPosition = localOffset;
         transform.localRotation = Quaternion.identity;
 
+        // The coach rail rides along as a child so both panels stay in view while following.
+        var coach = CoachRoot;
+        coach.SetParent(transform, false);
+        coach.localPosition = new Vector3(RightPanelX, 0f, 0f);
+        coach.localRotation = Quaternion.identity;
+        coach.localScale = Vector3.one;
+
         // Cancel out any scale on the rig, otherwise the panel comes out the wrong size.
         var rigScale = cam.transform.lossyScale;
         transform.localScale = new Vector3(
@@ -476,7 +655,12 @@ public class ScanPanel : MonoBehaviour, IScanView
             panelScale / (rigScale.y == 0f ? 1f : rigScale.y),
             panelScale / (rigScale.z == 0f ? 1f : rigScale.z));
 
-        Debug.Log($"[ScanPanel] attached to {cam.name}, local pos {localOffset}, " +
+        Vector3 inset = cam.transform.right * FollowingRailHorizontalInset;
+        transform.position -= inset;
+        // The coach is a child of the table and inherits its shift.
+        coach.position += 2f * inset;
+
+        Debug.Log($"[ScanPanel] attached to {cam.name}, local pos {transform.localPosition}, " +
                   $"scale {panelScale}, world pos {transform.position}");
     }
 
@@ -510,11 +694,14 @@ public class ScanPanel : MonoBehaviour, IScanView
 
         if (confirmButton != null)
             confirmButton.onClick.RemoveListener(OnConfirm);
+
+        // The coach rail owns its own canvas; it is not a scene object.
+        if (coachRoot != null) Destroy(coachRoot.gameObject);
     }
 
     void OnScan()
     {
-        if (client == null || (automaticHandScan && discardPending)) return;
+        if (client == null || client.LiveTracking || (automaticHandScan && discardPending)) return;
         handLocked = false;
         ResetHandClock(0f);
         if (!HandScanCanRun)
@@ -524,6 +711,7 @@ public class ScanPanel : MonoBehaviour, IScanView
     void OnScanDiscard()
     {
         if (client == null) return;
+        if (client.LiveTracking) client.StopLive();
         if (!automaticHandScan)
         {
             client.TryRescan(ScanTarget.Discard);
@@ -557,7 +745,20 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     void OnConfirm()
     {
-        if (client == null || client.State != ScanState.Reviewing || discardQueued)
+        if (client != null && client.LiveTracking)
+        {
+            if (client.LiveSession.NeedsLiveWildColour)
+            {
+                if (client.ConfirmLiveWildColour(pendingLiveWildColor))
+                {
+                    pendingLiveWildColor = null;
+                    liveWildToken = null;
+                }
+            }
+            else client.ConfirmLiveTurn();
+            return;
+        }
+        if (client == null || client.LiveTracking || client.State != ScanState.Reviewing || discardQueued)
             return;
 
         if (session == null)
@@ -598,16 +799,19 @@ public class ScanPanel : MonoBehaviour, IScanView
             !GameSessionState.IsValidColor(color))
             return;
 
-        pendingWildColor = color;
+        if(client.LiveTracking)pendingLiveWildColor=color;else pendingWildColor = color;
         RefreshWildColorControls(client.State, client.Cards);
         RefreshConfirmButton(client.State, client.Cards);
         if (statusText != null)
-            statusText.text = $"Discard: {color} selected. Confirm to save.";
+            statusText.text = client.LiveTracking && client.LiveSession.ChoosingOwnLiveWildColour
+                ? new TextRef("scan.liveOwnColourSelected", new TextVar("colour", color)).Resolve()
+                : $"Discard: {color} selected. Confirm to save.";
     }
 
     bool NeedsWildColor(ScanState state, IReadOnlyList<CardEntry> cards)
     {
-        return state == ScanState.Reviewing && ActiveTarget == ScanTarget.Discard &&
+        if(client!=null && client.LiveTracking)return client.LiveSession!=null && client.LiveSession.NeedsLiveWildColour;
+        return (client == null || !client.LiveTracking) && state == ScanState.Reviewing && ActiveTarget == ScanTarget.Discard &&
             cards != null && cards.Count == 1 && GameSessionState.IsWild(cards[0]);
     }
 
@@ -622,10 +826,17 @@ public class ScanPanel : MonoBehaviour, IScanView
             return;
 
         bool needsColour = NeedsWildColor(state, cards);
-        bool colourChosen = !needsColour || !string.IsNullOrEmpty(pendingWildColor);
+        bool colourChosen = !needsColour || !string.IsNullOrEmpty(SelectedWildColor);
+
+        if (client != null && client.LiveTracking)
+        {
+            confirmButton.interactable = needsColour ? colourChosen : client.LiveSession.CanResumeLiveTurn;
+            return;
+        }
 
         confirmButton.interactable =
-            !discardQueued && state == ScanState.Reviewing && cards != null && cards.Count > 0 && colourChosen;
+            (client == null || !client.LiveTracking) && !discardQueued &&
+            state == ScanState.Reviewing && cards != null && cards.Count > 0 && colourChosen;
     }
 
     void RefreshWildColorControls(ScanState state, IReadOnlyList<CardEntry> cards)
@@ -640,21 +851,27 @@ public class ScanPanel : MonoBehaviour, IScanView
             listText.enabled = !show;
 
         if (wildColorText != null)
-            wildColorText.text = string.IsNullOrEmpty(pendingWildColor)
-                ? "Choose colour" : $"Selected: {pendingWildColor}";
+            wildColorText.text = string.IsNullOrEmpty(SelectedWildColor)
+                ? "Choose colour" : $"Selected: {SelectedWildColor}";
     }
 
     public void Render(ScanState state, Texture2D frame, IReadOnlyList<CardEntry> cards, string message)
     {
         // Clear a pending colour on every new round, including controller/HUD rescans.
-        if (state == ScanState.Scanning && lastRenderedState != ScanState.Scanning)
+        bool live = client != null && client.LiveTracking;
+        if(live)
+        {
+            string token=client.LiveSession.LiveWildColourToken;
+            if(token!=liveWildToken){liveWildToken=token;pendingLiveWildColor=null;}
+        }
+        if (!live && state == ScanState.Scanning && lastRenderedState != ScanState.Scanning)
         {
             pendingWildColor = null;
             if (automaticHandScan && ActiveTarget == ScanTarget.Discard) discardPending = true;
         }
-        if (ActiveTarget == ScanTarget.Hand && lastRenderedState == ScanState.Scanning && state != ScanState.Scanning)
+        if (!live && ActiveTarget == ScanTarget.Hand && lastRenderedState == ScanState.Scanning && state != ScanState.Scanning)
             ResetHandClock(Mathf.Max(.1f, handScanInterval));
-        lastRenderedState = state;
+        if (!live) lastRenderedState = state;
         RefreshWildColorControls(state, cards);
 
         // Frozen results keep their photo. Update() supplies a live photo during a new scan;
@@ -688,11 +905,27 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     string StateLabel(ScanState state, IReadOnlyList<CardEntry> cards, string message)
     {
+        if (client != null && client.LiveTracking)
+        {
+            if (client.LiveSession?.TurnSkipped == true)
+                return new TextRef("tutor.turnSkipped").Resolve();
+            if (client.LiveSession?.NeedsLiveWildColour == true)
+                return new TextRef(client.LiveSession.LiveColourPromptKey).Resolve();
+            if (client.LiveSession?.CanResumeLiveTurn == true)
+                return new TextRef(client.LiveSession.LiveTurnMessageKey).Resolve();
+            return message ?? new TextRef("scan.liveSearching").Resolve();
+        }
+        if (ReviewingSkip(state, cards) || state == ScanState.Confirmed && session?.TurnSkipped == true)
+            return new TextRef("tutor.turnSkipped").Resolve();
         if (state == ScanState.Seeking && ActiveTarget == ScanTarget.Discard)
             return new TextRef(client != null && client.StartupDiscardPending
                 ? "scan.showDiscard" : "scan.startDiscard").Resolve();
         return $"{TargetName}: {StatusLine(state, cards, message)}";
     }
+
+    internal bool ReviewingSkip(ScanState state, IReadOnlyList<CardEntry> cards) =>
+        state == ScanState.Reviewing && ActiveTarget == ScanTarget.Discard && cards?.Count == 1 &&
+        StandardUnoRules.IsSkippingTop(cards[0]?.value);
 
     void ResetHandClock(float seconds)
     {
@@ -705,16 +938,17 @@ public class ScanPanel : MonoBehaviour, IScanView
 
     void RefreshScanButtons(ScanState state)
     {
+        bool live = client != null && client.LiveTracking;
         bool scanning = state == ScanState.Scanning;
         if (scanButton != null)
-            scanButton.interactable = !scanning && !(automaticHandScan && discardPending);
+            scanButton.interactable = !live && !scanning && !(automaticHandScan && discardPending);
 
         if (scanDiscardButton != null)
             scanDiscardButton.interactable = !discardQueued &&
-                (!scanning || (client != null && client.AutomaticHandRound));
+                (live || !scanning || (client != null && client.AutomaticHandRound));
 
         if (rescanButton != null)
-            rescanButton.interactable = automaticHandScan ? CanHoldHandScan : !scanning;
+            rescanButton.interactable = !live && (automaticHandScan ? CanHoldHandScan : !scanning);
     }
 
     // Pointer events and the finger ray run in Update. Accept them before advancing the clock.
@@ -722,6 +956,12 @@ public class ScanPanel : MonoBehaviour, IScanView
     {
         if (client == null || handProgress == null) return;
         float interval = Mathf.Max(.1f, handScanInterval);
+        if (client.LiveTracking)
+        {
+            RefreshScanButtons(client.State);
+            handProgress.Display(automaticHandScan, handLocked, false, false, handRemaining, interval);
+            return;
+        }
         if (!automaticHandScan)
         {
             discardPending = discardQueued = handLocked = false;
@@ -756,7 +996,7 @@ public class ScanPanel : MonoBehaviour, IScanView
 
         if (client.State == ScanState.Scanning)
         {
-            if (statusText != null)
+            if (statusText != null && !client.LiveTracking)
                 statusText.text = $"Recognising {TargetName}... {client.ScanElapsedSeconds:F1}s";
             // Only the photo updates live; card faces still wait for the existing freeze rules.
             var capture = client.capture;
@@ -766,11 +1006,16 @@ public class ScanPanel : MonoBehaviour, IScanView
                 frameImage.enabled = capture.LastTexture != null;
             }
         }
-        if (cardFaces != null && cardFaces.IsAvailable) cardFaces.RefreshPhotoPanel();
+        if (cardFaces != null && cardFaces.IsAvailable)
+        {
+            cardFaces.RefreshLiveControl();
+            cardFaces.RefreshPhotoPanel();
+        }
     }
 
     void RefreshSavedState()
     {
+        var saved=DisplaySession;
         if (savedStateText == null)
             return;
 
@@ -778,25 +1023,25 @@ public class ScanPanel : MonoBehaviour, IScanView
         if (!savedStateText.enabled)
             return;
 
-        if (session == null)
+        if (saved == null)
         {
             savedStateText.text = "Saved state unavailable";
             return;
         }
 
         var text = new StringBuilder("Saved hand: ");
-        if (!session.HasHand)
+        if (!saved.HasHand)
             text.Append("not confirmed");
-        else for (int i = 0; i < session.Hand.Count; i++)
+        else for (int i = 0; i < saved.Hand.Count; i++)
         {
             if (i > 0) text.Append(", ");
-            text.Append(session.Hand[i].DisplayName);
+            text.Append(saved.Hand[i].DisplayName);
         }
 
         text.Append("\nSaved discard: ");
-        text.Append(session.Discard != null ? session.Discard.DisplayName : "not confirmed");
+        text.Append(saved.Discard != null ? saved.Discard.DisplayName : "not confirmed");
         text.Append("\nActive colour: ");
-        text.Append(session.ActiveColor ?? "not set");
+        text.Append(saved.RuleActiveColour ?? "not set");
         savedStateText.text = text.ToString();
     }
 
@@ -817,6 +1062,7 @@ public class ScanPanel : MonoBehaviour, IScanView
                     : "No cards detected";
 
             case ScanState.Confirmed:
+                if (!string.IsNullOrEmpty(message)) return message;
                 return new TextRef(cards.Count == 1 ? "scan.confirmedOne" : "scan.confirmedMany",
                     new TextVar("n", cards.Count.ToString())).Resolve();
 

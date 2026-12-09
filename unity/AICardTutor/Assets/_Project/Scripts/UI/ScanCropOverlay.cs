@@ -18,10 +18,9 @@ public class ScanCropOverlay : MonoBehaviour
         border.gameObject.SetActive(visible);
         if (!visible) return;
         var crop = capture.LastScanCrop;
-        float width = photo.texture.width, height = photo.texture.height;
-        border.anchorMin = new Vector2(crop.X / width, 1f - (crop.Y + crop.Height) / height);
-        border.anchorMax = new Vector2((crop.X + crop.Width) / width, 1f - crop.Y / height);
-        border.offsetMin = border.offsetMax = Vector2.zero;
+        if(!ImageSpaceRectangle.Normalize(crop.X,crop.Y,crop.X+crop.Width,crop.Y+crop.Height,
+            photo.texture.width,photo.texture.height,out var bounds)){border.gameObject.SetActive(false);return;}
+        ImageSpaceRectangle.Place(border,bounds);
         foreach (var edge in edges) edge.color = capture.LastScanCropped ? Focused : FullFrame;
     }
 

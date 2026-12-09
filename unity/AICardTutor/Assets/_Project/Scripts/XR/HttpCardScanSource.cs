@@ -12,6 +12,9 @@ public class Detection
     public string label;
     public float confidence;
     public float[] bbox_xyxy;
+    public float[] owner_bbox_xyxy,owner_quad_xy;
+    public bool duplicate_suspect;
+    public float ownership_confidence;
 }
 
 [Serializable]
@@ -23,6 +26,8 @@ public class DetectResponse
     public float inference_ms;
     public Detection[] detections;
     public string profile;
+    public int live_scene_version,scene_width,scene_height;
+    public Detection[] table_detections;
 }
 
 /// <summary>How the headset reaches the PC service.</summary>
@@ -208,6 +213,11 @@ public class HttpCardScanSource : MonoBehaviour, ICardScanSource
                 new MultipartFormFileSection("file", frame.jpeg, $"frame_{frame.frameId}.jpg", "image/jpeg"),
                 new MultipartFormDataSection("scan_target", frame.target == ScanTarget.Hand ? "hand" : "discard")
             };
+            if(frame.sceneJpeg!=null && frame.cropped)
+            {
+                form.Add(new MultipartFormFileSection("scene_file",frame.sceneJpeg,$"scene_{frame.frameId}.jpg","image/jpeg"));
+                form.Add(new MultipartFormDataSection("hand_roi",$"{frame.crop.X},{frame.crop.Y},{frame.crop.Width},{frame.crop.Height}"));
+            }
 
             request = UnityWebRequest.Post(url, form);
         }
@@ -277,6 +287,15 @@ public class HttpCardScanSource : MonoBehaviour, ICardScanSource
                         detection.bbox_xyxy = HandCropGeometry.RestoreBox(detection.bbox_xyxy,
                             parsed.image_width, parsed.image_height, frame.crop, frame.fullWidth, frame.fullHeight);
                         if (detection.bbox_xyxy == null) continue;
+                        if(detection.owner_bbox_xyxy!=null)
+                            detection.owner_bbox_xyxy=HandCropGeometry.RestoreBox(detection.owner_bbox_xyxy,
+                                parsed.image_width,parsed.image_height,frame.crop,frame.fullWidth,frame.fullHeight);
+                        if(detection.owner_quad_xy!=null && detection.owner_quad_xy.Length==8)
+                            for(int p=0;p<8;p+=2)
+                            {
+                                detection.owner_quad_xy[p]=frame.crop.X+detection.owner_quad_xy[p]*frame.crop.Width/parsed.image_width;
+                                detection.owner_quad_xy[p+1]=frame.crop.Y+detection.owner_quad_xy[p+1]*frame.crop.Height/parsed.image_height;
+                            }
                     }
                     cards.Add(CardEntry.FromModel(detection));
                 }
@@ -284,11 +303,16 @@ public class HttpCardScanSource : MonoBehaviour, ICardScanSource
 
             // The panel shows this line, so the live transport is visible without a logcat.
             string via = IsLoopback(baseUrl) ? "usb" : "lan";
+            var table=new List<CardEntry>();
+            bool scene=parsed.live_scene_version>=1 && parsed.scene_width==frame.fullWidth && parsed.scene_height==frame.fullHeight;
+            if(scene && parsed.table_detections!=null)
+                foreach(var detection in parsed.table_detections)if(detection!=null)table.Add(CardEntry.FromModel(detection));
 
             onSuccess?.Invoke(new CardScanResult
             {
                 frameId = frame.frameId,
                 cards = cards,
+                tableCards=table,sceneSupported=scene,
                 latencyMs = elapsedMs,
                 note = $"{parsed.inference_ms:F0}ms inference · {via} · {parsed.profile ?? "legacy"}" +
                     (frame.cropped ? $" · crop {frame.crop.Width}x{frame.crop.Height}" : " · full frame")

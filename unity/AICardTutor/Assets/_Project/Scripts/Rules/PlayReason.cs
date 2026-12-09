@@ -32,5 +32,9 @@ public enum PlayReason
     NoTopCard,
 
     /// <summary>The hand is empty, so there is nothing to check against.</summary>
-    NotReady
+    NotReady,
+    DrawPenalty,
+    StackDrawTwo,
+    StackDrawFour,
+    TurnSkipped
 }

@@ -1,11 +1,8 @@
 using System.Collections.Generic;
 
 /// <summary>
-/// The P0 rule set: colour match, value match, Wild, and the Wild Draw Four restriction.
-///
-/// Turn flow is deliberately absent. Stacking, skipping, calling UNO and the draw-one lock belong
-/// to a table state machine that does not exist yet; mixing them in here would make this class
-/// impossible to test in isolation.
+/// Checks the confirmed top and active colour against a candidate card. A Skip top
+/// blocks the current turn until a different discard is confirmed.
 ///
 /// Everything goes through <see cref="CardFaces"/> so string spellings from the recognition
 /// service never leak into a rule.
@@ -13,11 +10,13 @@ using System.Collections.Generic;
 public sealed class StandardUnoRules : IRuleEngine
 {
     readonly RuleSet ruleSet;
+    readonly bool honorSkip;
 
     /// <param name="ruleSet">May be null. A null set falls back to the official rules.</param>
-    public StandardUnoRules(RuleSet ruleSet)
+    public StandardUnoRules(RuleSet ruleSet, bool honorSkip = true)
     {
         this.ruleSet = ruleSet;
+        this.honorSkip = honorSkip;
     }
 
     public PlayCheck Check(ConfirmedCard card, IReadOnlyList<ConfirmedCard> hand,
@@ -35,6 +34,8 @@ public sealed class StandardUnoRules : IRuleEngine
             return PlayCheck.Blocked(PlayReason.NotReady, CardColor.Unknown, top.DisplayName);
 
         CardColor active = ResolveActiveColor(activeColor, top);
+        if (honorSkip && IsSkippingTop(top.value))
+            return PlayCheck.Blocked(PlayReason.TurnSkipped, active, top.DisplayName);
 
         CardColor colour = CardFaces.ParseColor(card.color);
         CardValue value = CardFaces.ParseValue(card.value);
@@ -101,6 +102,8 @@ public sealed class StandardUnoRules : IRuleEngine
 
         return CardFaces.ParseColor(top.color);
     }
+
+    internal static bool IsSkippingTop(string value) => CardFaces.ParseValue(value) == CardValue.Skip;
 
     /// <summary>True when the hand still holds a card of <paramref name="colour"/>.</summary>
     static bool HoldsColour(IReadOnlyList<ConfirmedCard> hand, CardColor colour)

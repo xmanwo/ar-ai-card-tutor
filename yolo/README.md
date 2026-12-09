@@ -7,13 +7,14 @@ from the repository root. Keep only one service process on port 8000.
 
 ## Model weights / 模型权重
 
-The baseline and trained candidate are included in ordinary Git storage under
-`uno-recognition-2026-11-20/models/`. A normal clone includes both, without Git LFS.
+The baseline, trained candidate and latest low-light model are included in ordinary Git storage under
+`uno-recognition-2026-11-20/models/`. A normal clone includes these models, without Git LFS.
 
 | File | Use |
 | --- | --- |
-| `best.pt` | Original baseline; selected by `run_ai_server.bat` |
-| `best_hand_candidate_20261121.pt` | Trained candidate; selected by `run_trained_hand_test.bat` |
+| `best.pt` | Original baseline. Select with `UNO_MODEL`. |
+| `best_hand_candidate_20261121.pt` | Previous stable model; rollback option. |
+| `best_hand_lowlight_20261202.pt` | Default for `run_trained_hand_test.bat`; latest low-light model. |
 | `best_ft_20261104.pt` | Historical optional model, shared separately; not included or selected by either root launcher |
 
 原始基线与新训练权重已上传，正常克隆即可取得；其他训练检查点、原始 ZIP、APK、
@@ -27,7 +28,7 @@ JSON model card records dataset credits, split counts, evaluation limitations an
    `uno-recognition-2026-11-20/setup_windows.bat`.
 2. Check that `models/best.pt` and `models/best_hand_candidate_20261121.pt` are present
    after cloning. Their checksums are in `models/weights-manifest.json`.
-3. Start `run_trained_hand_test.bat` at the repository root. Enter your own DeepSeek
+3. Start `run_ai_server.bat` at the repository root. Enter your own DeepSeek
    API key when prompted; it is held in process memory. Keep the service window open.
 4. Connect Quest by USB and allow USB debugging. Run `connect_quest_usb.bat`.
    The helper finds ADB through `ADB_EXE`, Android SDK environment variables, PATH,
@@ -81,3 +82,5 @@ The detector identifies corner symbols, with code derived from
 Its MIT notice is preserved in `uno-recognition-2026-11-20/UPSTREAM_LICENSE.txt`.
 Training data sources/licences are recorded in the candidate JSON model card;
 synthetic card faces use the Unity `Resources/UnoCards` CC0 assets and source manifest.
+
+Latest Live delivery, offline runtime and setup: [delivery notes](../docs/live_delivery_20261203.md).

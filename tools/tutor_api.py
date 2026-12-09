@@ -28,6 +28,7 @@ class CheckedCard(Card):
     reason: Literal[
         "SameColor", "SameValue", "WildCard", "WildDrawFour",
         "WildDrawFourBlocked", "NoMatch", "UnknownCard", "NoTopCard", "NotReady",
+        "DrawPenalty", "StackDrawTwo", "StackDrawFour",
     ]
 
 
@@ -41,6 +42,8 @@ class TutorRequest(BaseModel):
     active_color: Literal["Red", "Yellow", "Green", "Blue"]
     wild_draw_four_needs_no_active_colour: bool = True
     uno_alert: bool = False
+    suggested_draw_count: int = Field(default=1,ge=0,le=1000)
+    advisory_only: bool = False
 
     @model_validator(mode="after")
     def unique_ids(self):
@@ -65,7 +68,8 @@ Say "matches the active colour"; never say "matches the Wild card".
 Honour the supplied Wild Draw Four rule and the app's verdicts for Wild cards.
 For explain: teach one rule behind the result instead of repeating the card list.
 For hint: select a PLAYABLE card ID and give its reason in one short sentence.
-If no card is PLAYABLE, return an empty ID and explain why. The app adds the draw-one action.
+If no card is PLAYABLE, return an empty ID and explain why. The app adds the supplied suggested_draw_count action.
+Use only the supplied draw count and penalty verdicts. If advisory_only is true, the app does not know whose turn it is.
 The app displays the recommended action and adds "Call UNO!" when uno_alert is true.
 Write one short sentence in the requested language (en or zh), plain text with no Markdown.
 Return only JSON: {"answer":"short rule reason", "suggested_card_id":""}.
@@ -104,7 +108,10 @@ def format_answer(context: TutorRequest, reason: str, card_id: str) -> str:
             name = card_name(legal[card_id])
             parts.append(f"出 {name}。" if zh else f"Play {name}.")
         else:
-            parts.append("摸一张牌。" if zh else "Draw one card.")
+            count=context.suggested_draw_count
+            action=("摸一张牌。" if zh else "Draw one card.") if count==1 else (f"摸 {count} 张牌。" if zh else f"Draw {count} cards.")
+            if context.advisory_only:action=("轮到你且未结算时，"+action) if zh else "If due on your turn: "+action
+            parts.append(action)
     parts.append(reason if reason[-1] in ".!?。！？" else reason + ("。" if zh else "."))
     if context.uno_alert:
         parts.append("喊 UNO！" if zh else "Call UNO!")

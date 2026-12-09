@@ -2,9 +2,9 @@
 setlocal
 rem Recognition-only demo: no DeepSeek key and no /tutor router.
 rem Scanning, card review and the local rules panel all work without AI.
-set "UNO_MODEL=%~dp0yolo\uno-recognition-2026-11-20\models\best_hand_candidate_20261121.pt"
+if not defined UNO_MODEL set "UNO_MODEL=%~dp0yolo\uno-recognition-2026-11-20\models\best_hand_candidate_20261121.pt"
 if not exist "%UNO_MODEL%" (
-    echo Trained candidate model not found: %UNO_MODEL%
+    echo Model not found: %UNO_MODEL%
     pause
     exit /b 1
 )

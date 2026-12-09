@@ -30,6 +30,7 @@ public class TutorPanel : MonoBehaviour
 
     readonly StringBuilder builder = new StringBuilder(256);
     ScanPanel scanPanel;
+    TutorService boundTutor;
 
     void Awake()
     {
@@ -43,36 +44,37 @@ public class TutorPanel : MonoBehaviour
 
     void OnEnable()
     {
-        if (tutor != null)
-        {
-            tutor.Changed += Render;
-            return;
-        }
-
-        // The service may appear after this object is enabled, so try once more on the first frame.
-        StartCoroutine(BindWhenReady());
+        RefreshSource();
+        if (boundTutor == null && tutor == null) StartCoroutine(BindWhenReady());
     }
+
+    void LateUpdate() => RefreshSource();
 
     void OnDisable()
     {
-        if (tutor != null)
-            tutor.Changed -= Render;
+        if (boundTutor != null) boundTutor.Changed -= Render;
+        boundTutor = null;
     }
 
     System.Collections.IEnumerator BindWhenReady()
     {
         yield return null;
+        if (!isActiveAndEnabled) yield break;
+        if (tutor == null) tutor = FindFirstObjectByType<TutorService>();
+        RefreshSource();
+    }
 
-        if (tutor == null)
-            tutor = FindFirstObjectByType<TutorService>();
+    void RefreshSource()
+    {
+        bool live = scanPanel != null && scanPanel.client != null && scanPanel.client.LiveTracking;
+        TutorService current = scanPanel != null ? scanPanel.DisplayTutor : null;
+        if (current == null && !live) current = tutor;
+        if (boundTutor == current) return;
 
-        if (tutor == null)
-            yield break;
-
-        tutor.Changed += Render;
-
-        if (tutor.Current != null)
-            Render(tutor.Current);
+        if (boundTutor != null) boundTutor.Changed -= Render;
+        boundTutor = current;
+        if (boundTutor != null) boundTutor.Changed += Render;
+        Render(boundTutor?.Current ?? TutorAdvice.Message("why.notReady"));
     }
 
     public void Render(TutorAdvice advice)

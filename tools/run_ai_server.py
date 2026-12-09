@@ -25,7 +25,7 @@ def main():
         return 1
     os.environ["DEEPSEEK_API_KEY"] = key
     os.environ.setdefault("UNO_YOLO_DIR", str(package))
-    os.environ.setdefault("UNO_MODEL", str(package / "models" / "best.pt"))
+    os.environ.setdefault("UNO_MODEL", str(package / "models" / "best_hand_candidate_20261121.pt"))
     config_dir = package / ".ultralytics"
     (config_dir / "Ultralytics").mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("YOLO_CONFIG_DIR", str(config_dir))

@@ -22,7 +22,7 @@ YOLO_ROOT = Path(
 # Packaged copy: the model can be picked from the environment. The original handoff
 # copy hard-coded models/best.pt and ignored UNO_MODEL.
 MODEL_PATH = Path(
-    os.environ.get("UNO_MODEL", str(YOLO_ROOT / "models" / "best.pt"))
+    os.environ.get("UNO_MODEL", str(YOLO_ROOT / "models" / "best_hand_candidate_20261121.pt"))
 ).resolve()
 
 if not (YOLO_ROOT / "detect_v2.py").is_file():
@@ -31,6 +31,8 @@ if not (YOLO_ROOT / "detect_v2.py").is_file():
 sys.path.insert(0, str(YOLO_ROOT))
 import detect_v2 as detector
 from hand_detector import detect_hand
+import live_digit_orientation
+import live_scene
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -112,6 +114,14 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("The selected model file was not found. Copy the shared weights into models/ or set UNO_MODEL.")
     app.state.device = "0" if torch.cuda.is_available() else "cpu"
     app.state.model = YOLO(str(MODEL_PATH))
+    app.state.digit_model = None
+    digit_path = YOLO_ROOT / "models" / "live_digit_orientation_20261208.pt"
+    if digit_path.is_file():
+        try:
+            app.state.digit_model = live_digit_orientation.load_classifier(digit_path, app.state.device)
+            logger.info("Live 6/9 corner model loaded: %s", digit_path.name)
+        except Exception:
+            logger.exception("Live 6/9 corner model could not load; continuing without it.")
     logger.info("Model loaded once. Device: %s", app.state.device)
     logger.info("Default scales: %s, conf: %s, dedupe: %s",
                 list(DEFAULT_SCALES), DEFAULT_CONF, DEFAULT_DEDUPE)
@@ -162,10 +172,12 @@ def health():
     require_model()
     return {
         "status": "ready",
+        "live_scene_version": 1,
         "scales": list(DEFAULT_SCALES),
         "conf": DEFAULT_CONF,
         "dedupe": DEFAULT_DEDUPE,
         "loose_pairing": detector.LOOSE_PAIRING,
+        "visual_pairing": detector.VISUAL_PAIRING,
         "hand_enhance": HAND_ENHANCE,
     }
 
@@ -177,6 +189,7 @@ def config():
         "default_scales": list(DEFAULT_SCALES),
         "default_conf": DEFAULT_CONF,
         "default_dedupe": DEFAULT_DEDUPE,
+        "visual_pairing": detector.VISUAL_PAIRING,
         "loose_pairing": detector.LOOSE_PAIRING,
         "model": str(MODEL_PATH),
         "hand_enhance": HAND_ENHANCE,
@@ -193,6 +206,8 @@ def detect_image(
     conf: Annotated[float | None, Form()] = None,
     dedupe: Annotated[bool | None, Form()] = None,
     scan_target: Annotated[Literal["hand", "discard"] | None, Form()] = None,
+    scene_file: Annotated[UploadFile | None, File()] = None,
+    hand_roi: Annotated[str | None, Form()] = None,
 ):
     model = require_model()
     try:
@@ -211,6 +226,17 @@ def detect_image(
     if frame is None:
         raise HTTPException(status_code=400, detail="Cannot decode the image.")
     decode_ms = (perf_counter()-decode_started)*1000
+    scene=None;roi=None
+    if scene_file is not None:
+        try:scene_bytes=scene_file.file.read()
+        finally:scene_file.file.close()
+        if scan_target!='hand':raise HTTPException(status_code=422,detail='Live scene requires scan_target=hand')
+        try:
+            scene=cv2.imdecode(np.frombuffer(scene_bytes,dtype=np.uint8),cv2.IMREAD_COLOR)
+            if scene is None:raise ValueError('Cannot decode scene image')
+            roi=live_scene.parse_roi(hand_roi,scene.shape[1],scene.shape[0])
+            if frame.shape[1]!=roi[2] or frame.shape[0]!=roi[3]:raise ValueError('Hand crop dimensions do not match hand_roi')
+        except (ValueError,cv2.error) as error:raise HTTPException(status_code=422,detail=str(error)) from error
 
     resolved = resolve_scales(imgsz, scales)
     use_conf = DEFAULT_CONF if conf is None else float(conf)
@@ -244,6 +270,11 @@ def detect_image(
                     device=app.state.device,
                     dedupe=use_dedupe,
                 )
+            table_results=[]
+            if scene is not None:
+                results=live_scene.correct_digits(frame,results,getattr(app.state,"digit_model",None))
+                results=live_scene.annotate_ownership(frame,results)
+                table_results=live_scene.outside_detections(detector,model,scene,roi,use_conf,app.state.device,getattr(app.state,"digit_model",None))
         except Exception as exc:
             logger.exception("Inference failed for frame %s.", x_frame_id)
             raise HTTPException(
@@ -272,5 +303,9 @@ def detect_image(
             for index, item in enumerate(results)
         ],
     }
+    if scene is not None:
+        payload['detections']=[live_scene.payload(item,index) for index,item in enumerate(results)]
+        payload.update(live_scene_version=1,scene_width=int(scene.shape[1]),scene_height=int(scene.shape[0]),
+            table_detections=[live_scene.payload(item,index) for index,item in enumerate(table_results)])
     capture_test_frame(data, payload)
     return payload

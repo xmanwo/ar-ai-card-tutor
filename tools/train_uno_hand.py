@@ -29,8 +29,15 @@ def main():
     parser.add_argument("--epochs",type=int,default=18)
     parser.add_argument("--batch",type=int,default=12)
     parser.add_argument("--resume")
+    parser.add_argument("--data",default="data/uno_hand_v1/data.yaml")
+    parser.add_argument("--initial",default=str(PACKAGE/"models/best.pt"))
+    parser.add_argument("--name",default="uno_hand_corner_v1")
+    parser.add_argument("--candidate",default=str(PACKAGE/"models/best_hand_candidate_20261121.pt"))
+    parser.add_argument("--status",default=".debug/training/status.json")
+    parser.add_argument("--lr",type=float,default=.0002)
     args=parser.parse_args()
-    status_file=ROOT/".debug/training/status.json"
+    status_file=ROOT/args.status
+    status_file.parent.mkdir(parents=True,exist_ok=True)
     def write_status(**value):
         value["updated_utc"]=datetime.now(timezone.utc).isoformat()
         temp=status_file.with_suffix(".tmp")
@@ -38,8 +45,8 @@ def main():
         temp.replace(status_file)
     if not torch.cuda.is_available():raise RuntimeError("CUDA is required for this training run.")
     torch.set_num_threads(2)
-    model=YOLO(args.resume or str(PACKAGE/"models/best.pt"))
-    config=ROOT/"data/uno_hand_v1/data.yaml"
+    model=YOLO(args.resume or args.initial)
+    config=ROOT/args.data
     expected=yaml.safe_load(config.read_text(encoding="utf-8"))["names"]
     if [model.names[i] for i in range(len(model.names))] != expected:
         raise RuntimeError("Training class order does not match the deployed model.")
@@ -56,17 +63,18 @@ def main():
             model.train(
                 data=str(config),epochs=args.epochs,imgsz=640,batch=args.batch,
                 device=0,workers=0,cache=False,amp=True,optimizer="AdamW",
-                lr0=0.0002,lrf=0.1,weight_decay=0.0005,warmup_epochs=1,warmup_bias_lr=0.0,
+                lr0=args.lr,lrf=0.1,weight_decay=0.0005,warmup_epochs=1,warmup_bias_lr=0.0,
                 cos_lr=True,patience=6,seed=20261121,deterministic=True,
                 hsv_h=0.0,hsv_s=0.25,hsv_v=0.30,degrees=75,translate=0.10,
                 scale=0.5,shear=2.0,perspective=0.0001,fliplr=0.0,flipud=0.0,
                 mosaic=0.5,mixup=0.0,close_mosaic=4,
                 plots=False,save=True,save_period=3,
-                project=str(ROOT/"training_runs"),name="uno_hand_corner_v1",
+                project=str(ROOT/"training_runs"),name=args.name,
                 exist_ok=False,verbose=False,
             )
         best=model.trainer.save_dir/"weights/best.pt"
-        candidate=PACKAGE/"models/best_hand_candidate_20261121.pt"
+        candidate=ROOT/args.candidate
+        candidate.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(best,candidate)
         write_status(state="complete",run_dir=str(model.trainer.save_dir),candidate=str(candidate),
                      metrics={str(k):float(v) for k,v in model.trainer.metrics.items()})

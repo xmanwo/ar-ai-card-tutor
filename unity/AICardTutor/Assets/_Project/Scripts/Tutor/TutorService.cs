@@ -65,34 +65,48 @@ public class TutorService : MonoBehaviour
             return;
         }
 
+        if (session.TurnSkipped)
+        {
+            Publish(TutorAdvice.Message("tutor.turnSkipped"));
+            return;
+        }
+
         if (!session.HasHand)
         {
             Publish(TutorAdvice.Message("why.notReady"));
             return;
         }
 
-        if (session.Discard == null)
+        if (session.RuleDiscard == null)
         {
             Publish(TutorAdvice.Message("why.noTopCard"));
             return;
         }
+        if (session.NeedsLiveWildColour)
+        {
+            Publish(TutorAdvice.Message(session.LiveColourPromptKey));
+            return;
+        }
+        if(session.IsLiveSession && !session.LiveUserTurn)
+        {Publish(TutorAdvice.Message(session.LiveTurnMessageKey));return;}
 
         legalBuffer.Clear();
         legalLines.Clear();
         blockedLines.Clear();
         var verdicts = new PlayCheck[session.Hand.Count];
+        IRuleEngine currentRules = session.IsLiveSession ? session.CreateLiveRuleEngine(ruleSet) : rules;
         for (int i = 0; i < verdicts.Length; i++)
         {
             ConfirmedCard card = session.Hand[i];
-            PlayCheck check = rules.Check(card, session.Hand, session.Discard, session.ActiveColor);
+            PlayCheck check = currentRules.Check(card, session.Hand, session.RuleDiscard, session.RuleActiveColour);
             verdicts[i] = check;
             if (check.Legal)
             {
                 legalBuffer.Add(card);
-                legalLines.Add(PlayReasonText.Describe(check, card, session.Discard));
+                legalLines.Add(PlayReasonText.Describe(check, card, session.RuleDiscard));
             }
             else if (blockedLines.Count < TutorAdvice.MaxBlockedLines)
-                blockedLines.Add(PlayReasonText.Describe(check, card, session.Discard));
+                blockedLines.Add(PlayReasonText.Describe(check, card, session.RuleDiscard));
         }
 
         bool unoAlert = (ruleSet == null || ruleSet.mustCallUno) && verdicts.Length == 2 && legalBuffer.Count > 0;
@@ -108,7 +122,11 @@ public class TutorService : MonoBehaviour
     TextRef BuildSummary()
     {
         if (legalBuffer.Count == 0)
+        {
+            if(session.IsLiveSession && session.LiveRules.PendingPenalty>0)
+                return new TextRef("tutor.livePenaltyDraw",new TextVar("n",session.LiveRules.PendingPenalty.ToString()));
             return new TextRef("tutor.cannotPlay");
+        }
 
         listBuilder.Length = 0;
 
